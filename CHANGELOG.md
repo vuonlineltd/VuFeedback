@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.1 — 2026-12-14
+
+- **Fix:** upgrading from 1.5.0 on 128M PHP memory could fatal during `init` while
+  WordPress loaded blocks (migrate ran too early and held the whole comments option).
+  Install/migrate now runs on activation, `admin_init` and the ajax API only, raises the
+  admin memory limit, streams pins out of the option, and keeps serving the option until
+  migrate finishes so a half-run cannot hide comments.
+
 ## 2.0.0 — 2026-12-14
 
 - **Amend hub (WordPress).** When `VUFEEDBACK_HUB_URL`, `VUFEEDBACK_HUB_KEY` and

@@ -458,7 +458,8 @@ function vufb_pins() {
 	if ( ! vufb_using_db() ) {
 		return vufb_file_pins();
 	}
-	if ( vufb_hub_tables_ready() ) {
+	// Tables alone are not enough: until migrate finishes the option is still truth.
+	if ( vufb_hub_tables_ready() && get_option( 'vufeedback_pins_migrated' ) ) {
 		return vufb_table_pins();
 	}
 	vufb_db_import_files();

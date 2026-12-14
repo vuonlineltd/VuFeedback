@@ -14,6 +14,7 @@ delete_option( 'vufeedback_lock' );
 delete_option( 'vufeedback_slack' );
 delete_option( 'vufeedback_slack_state' );
 delete_option( 'vufeedback_db_version' );
+delete_option( 'vufeedback_pins_migrated' );
 delete_option( 'vufeedback_hub_lock' );
 delete_option( 'vufeedback_applied_events' );
 wp_clear_scheduled_hook( 'vufb_slack_flush' );

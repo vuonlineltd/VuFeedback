@@ -98,9 +98,14 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	$post = function_exists('wp_unslash') ? wp_unslash($_POST) : $_POST;
 	define('VUFB_FILES_DIR', vufb_files_dir());
 
-	// WordPress uses the tables; a plain HTML site uses files. The hub only ever
-	// runs on WordPress, and only when the three constants are set.
-	$db  = vufb_using_db() && vufb_hub_tables_ready();
+	// Finish a file-copy upgrade before serving (admin_init may not have run yet).
+	if (vufb_using_db() && function_exists('vufb_hub_maybe_install')) {
+		vufb_hub_maybe_install();
+	}
+
+	// WordPress uses the tables once migrate is done; a plain HTML site uses files.
+	// The hub only ever runs on WordPress, and only when the three constants are set.
+	$db  = vufb_using_db() && vufb_hub_tables_ready() && (bool) get_option('vufeedback_pins_migrated');
 	$hub = $db && function_exists('vufb_hub_connected') && vufb_hub_connected();
 
 	// Slack (WordPress only): post any summary that's waiting, in case cron is late.

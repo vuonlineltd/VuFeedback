@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VuFeedback
  * Description: On-page feedback pins for client review. Loads only for visitors with a review key. Settings > VuFeedback.
- * Version:     2.0.0
+ * Version:     2.0.1
  * Author:      Vu Digital
  * Author URI:  https://vudigital.co.uk
  * Update URI:  false
@@ -57,9 +57,9 @@ register_deactivation_hook(
 );
 
 /* On a file-copy upgrade there is no activation, so check the tables exist and
- * the drain is scheduled. Admin pages and front-end ajax both need this. */
+ * the drain is scheduled on admin loads. The ajax API also calls maybe_install
+ * (do not hook front-end init — migrating there exhausted 128M sites). */
 add_action( 'admin_init', 'vufb_hub_maybe_install' );
-add_action( 'init', 'vufb_hub_maybe_install', 5 );
 
 /*
  * The API goes through WordPress (admin-ajax.php): every host runs it as a

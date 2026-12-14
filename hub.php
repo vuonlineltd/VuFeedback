@@ -31,7 +31,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const VUFB_HUB_DB_VERSION = '2.0.0';
+const VUFB_HUB_DB_VERSION = '2.0.1';
 
 /* Delivery backoff: minutes-as-seconds between tries. After the last one the
  * event is marked failed. 1m, 5m, 30m, 2h, 6h. */
@@ -50,6 +50,20 @@ function vufb_hub_connected() {
 		}
 	}
 	return true;
+}
+
+/**
+ * Clip a string to a max length without needing mbstring.
+ *
+ * @param string $text Text.
+ * @param int    $max  Max characters.
+ * @return string
+ */
+function vufb_hub_clip( $text, $max ) {
+	if ( function_exists( 'mb_substr' ) ) {
+		return mb_substr( $text, 0, $max );
+	}
+	return substr( $text, 0, $max );
 }
 
 /* ------------------------------------------------------------------------
@@ -144,6 +158,9 @@ function vufb_hub_install_tables() {
  * never sent to the CRM (hub_eligible 0), and the option is left in place as a
  * backup; a flag option stops it being read again.
  *
+ * A half-finished run (OOM mid-migrate) is discarded and retried from the
+ * option, which stays the source of truth until the migrated flag is set.
+ *
  * @return void
  */
 function vufb_hub_migrate_pins() {
@@ -152,61 +169,77 @@ function vufb_hub_migrate_pins() {
 		return;
 	}
 
-	$pins_table = vufb_table_name( 'pins' );
-	$count      = (int) $wpdb->get_var( "SELECT COUNT(*) FROM $pins_table" );
-	$old        = vufb_db_get( 'vufeedback_pins' );
+	if ( function_exists( 'wp_raise_memory_limit' ) ) {
+		wp_raise_memory_limit( 'admin' );
+	}
 
-	if ( 0 === $count && is_array( $old ) && $old ) {
-		$status_map = array(
-			'open'     => 'with_the_team',
-			'progress' => 'with_the_team',
-			'resolved' => 'done_please_check',
+	$pins_table    = vufb_table_name( 'pins' );
+	$replies_table = vufb_table_name( 'replies' );
+	$old           = vufb_db_get( 'vufeedback_pins' );
+
+	if ( ! is_array( $old ) || ! $old ) {
+		update_option( 'vufeedback_pins_migrated', 1, false );
+		return;
+	}
+
+	// Drop any partial rows from a previous attempt; the option is still intact.
+	// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names from vufb_table_name().
+	$wpdb->query( "TRUNCATE TABLE $replies_table" );
+	// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	$wpdb->query( "TRUNCATE TABLE $pins_table" );
+
+	$status_map = array(
+		'open'     => 'with_the_team',
+		'progress' => 'with_the_team',
+		'resolved' => 'done_please_check',
+	);
+
+	while ( $old ) {
+		$p    = array_shift( $old );
+		$uuid = wp_generate_uuid4();
+		$page = (string) ( $p['page'] ?? '' );
+		$url  = ( $page && preg_match( '#^https?://#i', $page ) ) ? $page : home_url( $page );
+		$when = ! empty( $p['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $p['created'] ) ?: time() ) : gmdate( 'Y-m-d H:i:s' );
+
+		vufb_table_insert_pin(
+			array(
+				'pin_uuid'     => $uuid,
+				'page_url'     => $url,
+				'page_path'    => $page,
+				'title'        => vufb_hub_clip( (string) ( $p['title'] ?? '' ), 200 ),
+				'author'       => vufb_hub_clip( (string) ( $p['author'] ?? '' ), 80 ),
+				'type'         => vufb_hub_clip( (string) ( $p['type'] ?? 'change' ), 20 ),
+				'priority'     => vufb_hub_clip( (string) ( $p['priority'] ?? 'normal' ), 20 ),
+				'body'         => (string) ( $p['text'] ?? '' ),
+				'selector'     => (string) ( $p['selector'] ?? '' ),
+				'snippet'      => vufb_hub_clip( (string) ( $p['snippet'] ?? '' ), 160 ),
+				'rx'           => (float) ( $p['rx'] ?? 0.5 ),
+				'ry'           => (float) ( $p['ry'] ?? 0.5 ),
+				'doc_x'        => (int) ( $p['docX'] ?? 0 ),
+				'doc_y'        => (int) ( $p['docY'] ?? 0 ),
+				'viewport'     => vufb_hub_clip( (string) ( $p['viewport'] ?? '' ), 40 ),
+				'offset_xy'    => (int) ( $p['docX'] ?? 0 ) . ',' . (int) ( $p['docY'] ?? 0 ),
+				'ua'           => vufb_hub_clip( (string) ( $p['ua'] ?? '' ), 300 ),
+				'status'       => $status_map[ $p['status'] ?? '' ] ?? 'with_the_team',
+				'hub_eligible' => 0,
+				'attachments'  => wp_json_encode( $p['attachments'] ?? array() ),
+				'created_at'   => $when,
+				'updated_at'   => $when,
+			)
 		);
-		foreach ( $old as $p ) {
-			$uuid = wp_generate_uuid4();
-			$page = (string) ( $p['page'] ?? '' );
-			$url  = ( $page && preg_match( '#^https?://#i', $page ) ) ? $page : home_url( $page );
-			$when = ! empty( $p['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $p['created'] ) ?: time() ) : gmdate( 'Y-m-d H:i:s' );
-
-			vufb_table_insert_pin(
+		foreach ( (array) ( $p['replies'] ?? array() ) as $r ) {
+			vufb_table_add_reply(
+				$uuid,
 				array(
-					'pin_uuid'     => $uuid,
-					'page_url'     => $url,
-					'page_path'    => $page,
-					'title'        => mb_substr( (string) ( $p['title'] ?? '' ), 0, 200 ),
-					'author'       => mb_substr( (string) ( $p['author'] ?? '' ), 0, 80 ),
-					'type'         => mb_substr( (string) ( $p['type'] ?? 'change' ), 0, 20 ),
-					'priority'     => mb_substr( (string) ( $p['priority'] ?? 'normal' ), 0, 20 ),
-					'body'         => (string) ( $p['text'] ?? '' ),
-					'selector'     => (string) ( $p['selector'] ?? '' ),
-					'snippet'      => mb_substr( (string) ( $p['snippet'] ?? '' ), 0, 160 ),
-					'rx'           => (float) ( $p['rx'] ?? 0.5 ),
-					'ry'           => (float) ( $p['ry'] ?? 0.5 ),
-					'doc_x'        => (int) ( $p['docX'] ?? 0 ),
-					'doc_y'        => (int) ( $p['docY'] ?? 0 ),
-					'viewport'     => mb_substr( (string) ( $p['viewport'] ?? '' ), 0, 40 ),
-					'offset_xy'    => (int) ( $p['docX'] ?? 0 ) . ',' . (int) ( $p['docY'] ?? 0 ),
-					'ua'           => mb_substr( (string) ( $p['ua'] ?? '' ), 0, 300 ),
-					'status'       => $status_map[ $p['status'] ?? '' ] ?? 'with_the_team',
-					'hub_eligible' => 0,
-					'attachments'  => wp_json_encode( $p['attachments'] ?? array() ),
-					'created_at'   => $when,
-					'updated_at'   => $when,
+					'direction'  => 'up',
+					'body'       => (string) ( $r['text'] ?? '' ),
+					'confirming' => 0,
+					'author'     => vufb_hub_clip( (string) ( $r['author'] ?? '' ), 80 ),
+					'created_at' => ! empty( $r['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $r['created'] ) ?: time() ) : $when,
 				)
 			);
-			foreach ( (array) ( $p['replies'] ?? array() ) as $r ) {
-				vufb_table_add_reply(
-					$uuid,
-					array(
-						'direction'  => 'up',
-						'body'       => (string) ( $r['text'] ?? '' ),
-						'confirming' => 0,
-						'author'     => mb_substr( (string) ( $r['author'] ?? '' ), 0, 80 ),
-						'created_at' => ! empty( $r['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $r['created'] ) ?: time() ) : $when,
-					)
-				);
-			}
 		}
+		unset( $p, $r, $uuid, $page, $url, $when );
 	}
 
 	update_option( 'vufeedback_pins_migrated', 1, false );
@@ -231,6 +264,9 @@ function vufb_hub_add_cap() {
  * @return void
  */
 function vufb_hub_install() {
+	if ( function_exists( 'wp_raise_memory_limit' ) ) {
+		wp_raise_memory_limit( 'admin' );
+	}
 	vufb_hub_install_tables();
 	if ( function_exists( 'vufb_db_import_files' ) ) {
 		vufb_db_import_files(); // Pull any file/1.2 data into the option first…
@@ -243,7 +279,8 @@ function vufb_hub_install() {
 
 /**
  * Run the install when the stored schema version is behind. Hooked to
- * admin_init so a plugin updated by copying files still gets its tables.
+ * admin_init (not front-end init — migrating on init OOM'd 128M sites while
+ * WordPress was still loading blocks). Also called from the ajax API.
  *
  * @return void
  */
@@ -254,32 +291,6 @@ function vufb_hub_maybe_install() {
 	if ( get_option( 'vufeedback_db_version' ) !== VUFB_HUB_DB_VERSION ) {
 		vufb_hub_install();
 	}
-}
-
-/* ------------------------------------------------------------------------
- * Outbox and envelopes.
- * --------------------------------------------------------------------- */
-
-/**
- * Wrap event data in the standard envelope.
- *
- * @param string $event    amend.created|amend.replied|amend.round_finished.
- * @param string $event_id The event's id (also the idempotency key).
- * @param array  $data     The event's payload.
- * @return array
- */
-/**
- * Clip a string to a max length without needing mbstring.
- *
- * @param string $text Text.
- * @param int    $max  Max characters.
- * @return string
- */
-function vufb_hub_clip( $text, $max ) {
-	if ( function_exists( 'mb_substr' ) ) {
-		return mb_substr( $text, 0, $max );
-	}
-	return substr( $text, 0, $max );
 }
 
 /**
@@ -536,7 +547,7 @@ function vufb_hub_drain() {
 		}
 
 		$attempts = (int) $row['attempts'] + 1;
-		$error    = $err ? $err : ( 'HTTP ' . $code . ' ' . mb_substr( (string) $resp, 0, 300 ) );
+		$error    = $err ? $err : ( 'HTTP ' . $code . ' ' . vufb_hub_clip( (string) $resp, 300 ) );
 
 		if ( $fatal || $attempts > count( VUFB_HUB_BACKOFF ) ) {
 			$wpdb->update(
@@ -544,7 +555,7 @@ function vufb_hub_drain() {
 				array(
 					'status'     => 'failed',
 					'attempts'   => $attempts,
-					'last_error' => mb_substr( $error, 0, 500 ),
+					'last_error' => vufb_hub_clip( $error, 500 ),
 				),
 				array( 'id' => $row['id'] )
 			);
@@ -558,7 +569,7 @@ function vufb_hub_drain() {
 			array(
 				'attempts'        => $attempts,
 				'next_attempt_at' => gmdate( 'Y-m-d H:i:s', time() + VUFB_HUB_BACKOFF[ $attempts - 1 ] ),
-				'last_error'      => mb_substr( $error, 0, 500 ),
+				'last_error'      => vufb_hub_clip( $error, 500 ),
 			),
 			array( 'id' => $row['id'] )
 		);
@@ -778,9 +789,9 @@ function vufb_hub_rest_reply( $req ) {
 		$uuid,
 		array(
 			'direction'  => 'down',
-			'body'       => mb_substr( $text, 0, 4000 ),
+			'body'       => vufb_hub_clip( $text, 4000 ),
 			'confirming' => 0,
-			'author'     => mb_substr( (string) ( $body['author'] ?? 'Vu' ), 0, 80 ),
+			'author'     => vufb_hub_clip( (string) ( $body['author'] ?? 'Vu' ), 80 ),
 			'event_id'   => $event_id,
 		)
 	);
@@ -863,8 +874,8 @@ function vufb_hub_register_abilities() {
 						$uuid,
 						array(
 							'direction' => 'down',
-							'body'      => mb_substr( $text, 0, 4000 ),
-							'author'    => mb_substr( (string) ( $input['author'] ?? 'Vu' ), 0, 80 ),
+							'body'      => vufb_hub_clip( $text, 4000 ),
+							'author'    => vufb_hub_clip( (string) ( $input['author'] ?? 'Vu' ), 80 ),
 							'event_id'  => $event,
 						)
 					);
