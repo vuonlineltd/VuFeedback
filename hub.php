@@ -31,7 +31,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const VUFB_HUB_DB_VERSION = '2.0.2';
+const VUFB_HUB_DB_VERSION = '2.0.3';
 
 /* Delivery backoff: minutes-as-seconds between tries. After the last one the
  * event is marked failed. 1m, 5m, 30m, 2h, 6h. */
@@ -330,8 +330,12 @@ function vufb_hub_add_cap() {
 }
 
 /**
- * Lightweight install: tables, capability, cron. Does not load or migrate
- * comments — that is scheduled separately so activation cannot OOM the site.
+ * Lightweight install: tables, capability, cron. Never loads or migrates the
+ * comments option in-request (unserializing it OOMs 128M hosts, and WP-Cron
+ * migrate batches did the same on the next page view).
+ *
+ * Sites that already have comments keep the 1.5.0 option as live storage
+ * (`vufeedback_pins_migrated` stays off). Empty sites use the new tables.
  *
  * @return void
  */
@@ -342,11 +346,13 @@ function vufb_hub_install() {
 	vufb_hub_schedule_cron();
 	update_option( 'vufeedback_db_version', VUFB_HUB_DB_VERSION, false );
 
+	// Cancel any migrate jobs left by 2.0.1/2.0.2 — they load the whole option.
+	wp_clear_scheduled_hook( 'vufb_hub_migrate_batch' );
+
 	if ( get_option( 'vufeedback_pins_migrated' ) ) {
 		return;
 	}
 
-	// Peek at size without unserializing the whole option into PHP.
 	global $wpdb;
 	$raw_len = (int) $wpdb->get_var(
 		$wpdb->prepare(
@@ -356,12 +362,8 @@ function vufb_hub_install() {
 	);
 	if ( $raw_len < 10 ) {
 		update_option( 'vufeedback_pins_migrated', 1, false );
-		return;
 	}
-
-	if ( ! wp_next_scheduled( 'vufb_hub_migrate_batch' ) ) {
-		wp_schedule_single_event( time() + 5, 'vufb_hub_migrate_batch' );
-	}
+	// Non-empty option: leave migrated off so list/add keep using the option.
 }
 
 /**

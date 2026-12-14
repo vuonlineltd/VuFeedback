@@ -351,11 +351,30 @@ function vufb_db_get( $name ) {
  */
 function vufb_db_set( $name, array $data ) {
 	wp_cache_delete( $name, 'options' );
-	if ( null === vufb_db_get( $name ) ) {
+	if ( ! vufb_option_row_exists( $name ) ) {
 		return (bool) add_option( $name, $data, '', false );
 	}
+	// Do not re-read and === compare: that doubles memory for large pin lists.
 	update_option( $name, $data, false );
-	return vufb_db_get( $name ) === $data;
+	return true;
+}
+
+/**
+ * Whether an option row exists, without unserializing its value. Loading the
+ * whole `vufeedback_pins` blob just to test presence OOMs 128M hosts.
+ *
+ * @param string $name Option name.
+ * @return bool
+ */
+function vufb_option_row_exists( $name ) {
+	global $wpdb;
+	$id = $wpdb->get_var(
+		$wpdb->prepare(
+			"SELECT option_id FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+			$name
+		)
+	);
+	return null !== $id;
 }
 
 /**
@@ -370,13 +389,13 @@ function vufb_db_import_files() {
 	}
 	$done = true;
 
-	if ( null === vufb_db_get( 'vufeedback_config' ) ) {
+	if ( ! vufb_option_row_exists( 'vufeedback_config' ) ) {
 		$c = vufb_file_config();
 		if ( '' !== $c['review_key'] || '' !== $c['admin_key'] ) {
 			vufb_db_set( 'vufeedback_config', $c );
 		}
 	}
-	if ( null === vufb_db_get( 'vufeedback_pins' ) ) {
+	if ( ! vufb_option_row_exists( 'vufeedback_pins' ) ) {
 		$pins = vufb_file_pins();
 		if ( $pins ) {
 			vufb_db_set( 'vufeedback_pins', array_values( $pins ) );

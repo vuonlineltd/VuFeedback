@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VuFeedback
  * Description: On-page feedback pins for client review. Loads only for visitors with a review key. Settings > VuFeedback.
- * Version:     2.0.2
+ * Version:     2.0.3
  * Author:      Vu Digital
  * Author URI:  https://vudigital.co.uk
  * Update URI:  false
@@ -29,13 +29,16 @@ function vufb_key() {
 	return bin2hex( random_bytes( 8 ) );
 }
 
-/* First thing: stop the comments option riding in alloptions. Must run every
- * request until the row is fixed — the next request then boots with room to spare. */
+/* Stop the comments option riding in alloptions, and cancel any migrate cron
+ * left by 2.0.1/2.0.2 (those jobs unserialize the whole pin list on init). */
 add_action(
 	'plugins_loaded',
 	static function () {
 		if ( function_exists( 'vufb_hub_force_pins_not_autoloaded' ) ) {
 			vufb_hub_force_pins_not_autoloaded();
+		}
+		if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
+			wp_clear_scheduled_hook( 'vufb_hub_migrate_batch' );
 		}
 	},
 	0

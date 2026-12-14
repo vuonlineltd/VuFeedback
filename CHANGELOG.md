@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.3 — 2026-12-14
+
+- **Fix:** activation called `vufb_db_get( 'vufeedback_pins' )` (via file import) which
+  unserialized the entire comments option into PHP, and 2.0.2's WP-Cron migrate did
+  the same on the next page load — both exhausted 128M. Existence checks no longer
+  load the blob; automatic migrate is cancelled; existing sites keep option storage.
+
 ## 2.0.2 — 2026-12-14
 
 - **Fix:** activation / admin load no longer migrates comments in-request (that still
