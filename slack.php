@@ -155,6 +155,11 @@ function vufb_slack_post( $text, $blocking = false ) {
  * @return void
  */
 function vufb_slack_notify( $kind, $author, $page, $text, $is_admin ) {
+	// When the hub is connected the CRM is the single home for comments, so
+	// nothing is posted to Slack.
+	if ( function_exists( 'vufb_hub_connected' ) && vufb_hub_connected() ) {
+		return;
+	}
 	$c = vufb_slack_config();
 	if ( ! vufb_slack_valid_url( $c['url'] ) || ( $is_admin && '1' === $c['skip_admin'] ) ) {
 		return;
@@ -204,6 +209,9 @@ function vufb_slack_notify( $kind, $author, $page, $text, $is_admin ) {
  * @return void
  */
 function vufb_slack_flush() {
+	if ( function_exists( 'vufb_hub_connected' ) && vufb_hub_connected() ) {
+		return;
+	}
 	$state = vufb_db_get( 'vufeedback_slack_state' ) ?: array();
 	if ( empty( $state['queue'] ) || time() - (int) ( $state['last'] ?? 0 ) < VUFB_SLACK_WINDOW ) {
 		return;

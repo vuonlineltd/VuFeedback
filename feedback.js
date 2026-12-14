@@ -13,6 +13,20 @@
   var ENDPOINT = window.VUFB_API || (SCRIPT ? SCRIPT.replace(/feedback\.js.*$/, 'feedback.php') : 'feedback/feedback.php');
   var OP = window.VUFB_API ? 'op' : 'action';
   var REVIEW = window.VUFB_REVIEW || ENDPOINT.replace('feedback.php', 'review.html');
+  // WordPress (VUFB_API) uses the four CRM status words; a plain HTML site keeps
+  // open/progress/resolved. With the hub on (VUFB_HUB) the CRM owns the status,
+  // so the status control is hidden and comments the CRM has can't be deleted.
+  var IS_WP = !!window.VUFB_API, IS_HUB = !!window.VUFB_HUB;
+  var STATUS_LABELS = {
+    open: 'open', progress: 'in progress', resolved: 'resolved',
+    with_the_team: 'with the team', needs_your_answer: 'needs your answer',
+    done_please_check: 'done (please check)', wont_do: "won't do"
+  };
+  var WP_STATUS_OPTS = [['with_the_team', 'with the team'], ['needs_your_answer', 'needs your answer'], ['done_please_check', 'done (please check)'], ['wont_do', "won't do"]];
+  var HTML_STATUS_OPTS = [['open', 'open'], ['progress', 'in progress'], ['resolved', 'resolved']];
+  function statusClass(s) { return STATUS_LABELS[s] ? s : (IS_WP ? 'with_the_team' : s); }
+  function statusLabel(s) { return STATUS_LABELS[s] || (IS_WP ? 'with the team' : s); }
+  function isResolved(s) { return s === 'resolved' || s === 'done_please_check' || s === 'wont_do'; }
   // A unique value on every read, so no cache can answer one visitor with another's response.
   function url(op, extra) {
     return ENDPOINT + (ENDPOINT.indexOf('?') === -1 ? '?' : '&') + OP + '=' + op + (extra || '') + '&_=' + Date.now() + Math.random().toString(36).slice(2, 7);
@@ -34,7 +48,7 @@
   var pageLeaf = page.split('/').pop() || 'index.html';
   function samePage(p) { return p.page === page || p.page === pageLeaf; }
   var isAdmin = false, pins = [], pinMode = false, hideResolved = false, openId = null;
-  var hash = location.hash.match(/^#fb-([a-z0-9]+)$/);
+  var hash = location.hash.match(/^#fb-([a-z0-9-]+)$/i);
 
   /* ---- shadow host ------------------------------------------------------ */
   var host = document.createElement('div');
@@ -61,6 +75,7 @@
     '.pin{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#e5533d;color:#fff;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.3);cursor:pointer;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px;pointer-events:auto}' +
     '.pin span{transform:rotate(45deg)}' +
     '.pin.progress{background:#e69a17}.pin.resolved{background:#7a8aa3}.pin.approx{border-style:dashed}' +
+    '.pin.with_the_team{background:#e5533d}.pin.needs_your_answer{background:#e69a17}.pin.done_please_check{background:#2fae8f}.pin.wont_do{background:#7a8aa3}' +
     '.pin.active{outline:3px solid #19c6a8;outline-offset:2px}' +
     '.pop{position:absolute;width:320px;background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.28);padding:14px;margin-left:18px;margin-top:-10px;pointer-events:auto;z-index:5}' +
     '.pop.left{margin-left:-338px}' +
@@ -78,6 +93,7 @@
     '.tag{display:inline-block;font-size:10px;padding:2px 7px;border-radius:999px;background:#eef1f5;margin-right:4px;text-transform:uppercase;letter-spacing:.04em;font-weight:600}' +
     '.tag.bug{background:#fbe4e0;color:#a3321f}.tag.question{background:#e3f1ff;color:#1f5aa3}.tag.high{background:#fff0d6;color:#8a5a00}' +
     '.tag.open{background:#fbe4e0;color:#a3321f}.tag.progress{background:#fff0d6;color:#8a5a00}.tag.resolved{background:#e6f7f2;color:#0d6b58}' +
+    '.tag.with_the_team{background:#fbe4e0;color:#a3321f}.tag.needs_your_answer{background:#fff0d6;color:#8a5a00}.tag.done_please_check{background:#e6f7f2;color:#0d6b58}.tag.wont_do{background:#eef1f5;color:#5b6b85}' +
     '.replies{border-top:1px solid #eef1f5;margin-top:10px;padding-top:8px;max-height:180px;overflow:auto}' +
     '.reply{margin-bottom:8px}.reply b{font-size:12px}' +
     '.panel{position:absolute;right:20px;bottom:70px;width:320px;max-height:70vh;overflow:auto;background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.28);display:none}' +
@@ -88,8 +104,10 @@
     '.item:hover{background:#f7f9fb}' +
     '.item .num{width:22px;height:22px;border-radius:50%;background:#e5533d;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}' +
     '.item .num.progress{background:#e69a17}.item .num.resolved{background:#7a8aa3}' +
+    '.item .num.needs_your_answer{background:#e69a17}.item .num.done_please_check{background:#2fae8f}.item .num.wont_do{background:#7a8aa3}' +
     '.item .t{font-size:12px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}' +
     '.empty{padding:20px 14px;color:#7a8aa3;text-align:center}' +
+    '.foot{padding:10px 14px;border-top:1px solid #eef1f5}.foot .sm{width:100%}' +
     '.toast{position:absolute;left:50%;bottom:80px;transform:translateX(-50%);background:#1b263c;color:#fff;padding:8px 14px;border-radius:8px;display:none}' +
     '.toast.on{display:block}' +
     '.files{margin-top:8px}.file{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid #f3f5f8;font-size:12px}' +
@@ -104,7 +122,7 @@
     '<div class="layer"></div>' +
     '<div class="fixed">' +
       '<div class="hint">Click anywhere on the page to leave a comment. Press Esc to cancel.</div>' +
-      '<div class="panel"><div class="hd"><span>Comments on this page</span><a class="rev" target="_blank">Review all</a></div><div class="list"></div></div>' +
+      '<div class="panel"><div class="hd"><span>Comments on this page</span><a class="rev" target="_blank">Review all</a></div><div class="list"></div><div class="foot"></div></div>' +
       '<div class="toast"></div>' +
       '<div class="fab">' +
         '<button class="btn ghost list-btn" title="List comments">&#9776;</button>' +
@@ -118,6 +136,19 @@
       list = $('.list'), toast = $('.toast'), mainBtn = $('.btn.main'), countEl = $('.n');
 
   $('.rev').href = REVIEW + '?key=' + encodeURIComponent(key) + (window.VUFB_API ? '&api=' + encodeURIComponent(window.VUFB_API) : '');
+
+  // WordPress: a control to tell the CRM a review pass on this page is done.
+  if (IS_WP) {
+    var fin = el('button', 'sm ghost', 'Finished reviewing');
+    fin.onclick = function () {
+      fin.disabled = true;
+      api('round_finished', { page_url: location.href })
+        .then(function () { say('Thanks \u2014 we\u2019ll take it from here.'); })
+        .catch(function (e) { say('Failed: ' + e.message); })
+        .then(function () { fin.disabled = false; });
+    };
+    $('.foot').appendChild(fin);
+  }
 
   /* ---- helpers ---------------------------------------------------------- */
   function api(action, data) {
@@ -192,13 +223,13 @@
   }
 
   /* ---- render ----------------------------------------------------------- */
-  function visible() { return pins.filter(function (p) { return samePage(p) && !(hideResolved && p.status === 'resolved'); }); }
+  function visible() { return pins.filter(function (p) { return samePage(p) && !(hideResolved && isResolved(p.status)); }); }
   function render() {
     layer.innerHTML = '';
     var vis = visible();
     vis.forEach(function (p, i) {
       var pos = resolve(p);
-      var m = el('div', 'pin ' + p.status + (pos.approx ? ' approx' : '') + (openId === p.id ? ' active' : ''));
+      var m = el('div', 'pin ' + statusClass(p.status) + (pos.approx ? ' approx' : '') + (openId === p.id ? ' active' : ''));
       m.style.left = pos.x + 'px'; m.style.top = pos.y + 'px';
       m.title = p.text; m.dataset.id = p.id;
       m.appendChild(el('span', '', i + 1));
@@ -206,7 +237,7 @@
       layer.appendChild(m);
       if (openId === p.id) layer.appendChild(popup(p, pos));
     });
-    var pageCount = pins.filter(function (p) { return samePage(p) && p.status !== 'resolved'; }).length;
+    var pageCount = pins.filter(function (p) { return samePage(p) && !isResolved(p.status); }).length;
     countEl.textContent = pageCount;
     renderList(vis);
   }
@@ -219,7 +250,7 @@
     var h = el('h4'); h.appendChild(el('span', '', p.author + ' · ' + fmt(p.created)));
     var x = el('span', 'x', '×'); x.onclick = function () { openId = null; render(); }; h.appendChild(x); pop.appendChild(h);
     var tags = el('div');
-    tags.appendChild(el('span', 'tag ' + p.status, p.status === 'progress' ? 'in progress' : p.status));
+    tags.appendChild(el('span', 'tag ' + statusClass(p.status), statusLabel(p.status)));
     tags.appendChild(el('span', 'tag ' + p.type, p.type));
     if (p.priority === 'high') tags.appendChild(el('span', 'tag high', 'high priority'));
     pop.appendChild(tags);
@@ -232,21 +263,40 @@
       pop.appendChild(rs);
     }
     if (p.attachments && p.attachments.length) pop.appendChild(fileList(p));
+    // When the CRM has marked a change done, invite the reviewer to confirm it.
+    if (p.status === 'done_please_check') {
+      pop.appendChild(el('div', 'meta', 'Vu has made this change: does it look right?'));
+      var ok = el('button', 'sm', 'This looks right'); ok.style.marginTop = '8px';
+      ok.onclick = function () {
+        var name = getName() || prompt('Your name') || ''; if (!name) return; setName(name);
+        ok.disabled = true;
+        api('reply', { id: p.id, author: name, text: 'This looks right', confirming: true })
+          .then(function (j) { merge(j.pin); say('Thanks!'); })
+          .catch(function (e) { ok.disabled = false; say('Failed: ' + e.message); });
+      };
+      pop.appendChild(ok);
+    }
     var ta = el('textarea'); ta.placeholder = 'Reply…'; ta.style.marginTop = '8px'; ta.style.minHeight = '44px'; pop.appendChild(ta);
     var att = attachControl('Attach files'); pop.appendChild(att);
     var act = el('div', 'act');
     if (isAdmin) {
-      var sel = el('select'); ['open', 'progress', 'resolved'].forEach(function (s) { var o = el('option', '', s === 'progress' ? 'in progress' : s); o.value = s; if (s === p.status) o.selected = true; sel.appendChild(o); });
-      sel.onchange = function () { api('status', { id: p.id, status: sel.value }).then(function (j) { merge(j.pin); say('Status updated'); }).catch(function (e) { say('Failed: ' + e.message); }); };
-      act.appendChild(sel);
-      var del = el('button', 'sm danger', 'Delete'); del.onclick = function () { if (!confirm('Delete this comment?')) return; api('delete', { id: p.id }).then(function () { pins = pins.filter(function (q) { return q.id !== p.id; }); openId = null; render(); }); }; act.appendChild(del);
+      // The CRM owns the status when the hub is on, so the control is hidden.
+      if (!IS_HUB) {
+        var sel = el('select'); (IS_WP ? WP_STATUS_OPTS : HTML_STATUS_OPTS).forEach(function (o) { var op = el('option', '', o[1]); op.value = o[0]; if (o[0] === p.status) op.selected = true; sel.appendChild(op); });
+        sel.onchange = function () { api('status', { id: p.id, status: sel.value }).then(function (j) { merge(j.pin); say('Status updated'); }).catch(function (e) { say('Failed: ' + e.message); }); };
+        act.appendChild(sel);
+      }
+      // A comment the CRM already holds can't be deleted here.
+      if (!(p.locked === true || p.deletable === false)) {
+        var del = el('button', 'sm danger', 'Delete'); del.onclick = function () { if (!confirm('Delete this comment?')) return; api('delete', { id: p.id }).then(function () { pins = pins.filter(function (q) { return q.id !== p.id; }); openId = null; render(); }); }; act.appendChild(del);
+      }
     }
     var rep = el('button', 'sm', 'Reply'); rep.onclick = function () {
       var name = getName() || prompt('Your name') || ''; if (!name) return; setName(name);
       var files = att.input.files, text = ta.value.trim();
       if (!text && !files.length) return;
       rep.disabled = true;
-      var chain = text ? api('reply', { id: p.id, author: name, text: text }) : Promise.resolve(null);
+      var chain = text ? api('reply', { id: p.id, author: name, text: text, confirming: false }) : Promise.resolve(null);
       chain.then(function () { return upload(p.id, name, files); })
         .then(function (j) { return j ? j : api('list').then(function (l) { return { pin: l.pins.find(function (q) { return q.id === p.id; }) }; }); })
         .then(function (j) { merge(j.pin); }).catch(function (e) { rep.disabled = false; say('Failed: ' + e.message); });
@@ -261,7 +311,7 @@
     if (!vis.length) { list.appendChild(el('div', 'empty', 'No comments on this page yet.')); return; }
     vis.forEach(function (p, i) {
       var it = el('div', 'item');
-      it.appendChild(el('div', 'num ' + p.status, i + 1));
+      it.appendChild(el('div', 'num ' + statusClass(p.status), i + 1));
       var t = el('div'); t.appendChild(el('div', 't', p.text)); t.appendChild(el('div', 'meta', p.author + ' · ' + fmt(p.created))); it.appendChild(t);
       it.onclick = function () { openId = p.id; render(); var pos = resolve(p); window.scrollTo({ top: Math.max(0, pos.y - window.innerHeight / 3), behavior: 'smooth' }); };
       list.appendChild(it);

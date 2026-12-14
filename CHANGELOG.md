@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0 — 2026-12-14
+
+- **Amend hub (WordPress).** When `VUFEEDBACK_HUB_URL`, `VUFEEDBACK_HUB_KEY` and
+  `VUFEEDBACK_HUB_SECRET` are defined in `wp-config.php`, new comments, replies and
+  "finished reviewing" go to the Vu CRM over a signed outbox. The CRM owns status; the
+  on-page status control is hidden and Slack posting is switched off while the hub is
+  connected. Without those defines the plugin works as before (Slack included).
+- Comments on WordPress move from the `vufeedback_pins` option into custom tables
+  (`wp_vufeedback_pins`, `_replies`, `_outbox`). Existing comments are copied across on
+  upgrade with `hub_eligible` off so they are not sent to the CRM. Plain HTML sites are
+  unchanged (still files in `data/`).
+- Four statuses on WordPress: *with the team*, *needs your answer*, *done (please check)*,
+  *won't do*. Reviewers can confirm a "done" pin looks right, and mark a page as finished
+  reviewing. Inbound CRM updates arrive on `wp-json/vufeedback/v1/…` for users with the
+  `vufeedback_sync` capability.
+
 ## 1.5.0 — 2026-10-16
 
 - **New: Slack notifications (WordPress).** Paste a channel's Incoming Webhook URL into

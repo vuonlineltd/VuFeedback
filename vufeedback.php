@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VuFeedback
  * Description: On-page feedback pins for client review. Loads only for visitors with a review key. Settings > VuFeedback.
- * Version:     1.5.0
+ * Version:     2.0.0
  * Author:      Vu Digital
  * Author URI:  https://vudigital.co.uk
  * Update URI:  false
@@ -14,6 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 require_once __DIR__ . '/storage.php';
+require_once __DIR__ . '/hub.php';
 require_once __DIR__ . '/api.php';
 require_once __DIR__ . '/slack.php';
 
@@ -28,7 +29,8 @@ function vufb_key() {
 	return bin2hex( random_bytes( 8 ) );
 }
 
-/* First activation: generate keys so it works out of the box. */
+/* First activation: generate keys so it works out of the box, create the
+ * tables, bring old comments across and schedule the hub drain. */
 register_activation_hook(
 	__FILE__,
 	function () {
@@ -40,16 +42,24 @@ register_activation_hook(
 			$c['admin_key'] = vufb_key();
 		}
 		vufb_save_config( $c );
+
+		vufb_hub_install();
 	}
 );
 
-/* Deactivation: stop any Slack summary that was waiting. */
+/* Deactivation: stop any Slack summary and the hub drain that were waiting. */
 register_deactivation_hook(
 	__FILE__,
 	function () {
 		wp_clear_scheduled_hook( 'vufb_slack_flush' );
+		wp_clear_scheduled_hook( 'vufb_hub_drain' );
 	}
 );
+
+/* On a file-copy upgrade there is no activation, so check the tables exist and
+ * the drain is scheduled. Admin pages and front-end ajax both need this. */
+add_action( 'admin_init', 'vufb_hub_maybe_install' );
+add_action( 'init', 'vufb_hub_maybe_install', 5 );
 
 /*
  * The API goes through WordPress (admin-ajax.php): every host runs it as a
@@ -88,7 +98,8 @@ add_action(
 		);
 		wp_add_inline_script(
 			'vufeedback',
-			'window.VUFB_API=' . wp_json_encode( admin_url( 'admin-ajax.php?action=vufeedback' ) ) . ';window.VUFB_REVIEW=' . wp_json_encode( plugins_url( 'review.html', __FILE__ ) ) . ';',
+			'window.VUFB_API=' . wp_json_encode( admin_url( 'admin-ajax.php?action=vufeedback' ) ) . ';window.VUFB_REVIEW=' . wp_json_encode( plugins_url( 'review.html', __FILE__ ) ) . ';'
+			. ( vufb_hub_connected() ? 'window.VUFB_HUB=true;' : '' ),
 			'before'
 		);
 	}
@@ -172,6 +183,9 @@ function vufb_settings_page() {
 	?>
 	<div class="wrap">
 		<h1>VuFeedback</h1>
+		<?php if ( vufb_hub_connected() ) : ?>
+			<div class="notice notice-info"><p><strong>Connected to the Vu CRM.</strong> Comments and replies are sent to the CRM, which owns their status (the status control is hidden on the page and in the review list). Slack notifications are switched off while the hub is connected.</p></div>
+		<?php endif; ?>
 		<?php if ( $msg ) : ?>
 			<div class="notice notice-info"><p><?php echo esc_html( $msg ); ?></p></div>
 		<?php endif; ?>

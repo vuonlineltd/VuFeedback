@@ -449,14 +449,253 @@ function vufb_save_config( array $c ) {
 /**
  * All pins.
  *
+ * On WordPress 2.0.0+ the comments live in their own tables (see hub.php);
+ * before the tables exist the option is still read. Plain HTML keeps files.
+ *
  * @return array
  */
 function vufb_pins() {
 	if ( ! vufb_using_db() ) {
 		return vufb_file_pins();
 	}
+	if ( vufb_hub_tables_ready() ) {
+		return vufb_table_pins();
+	}
 	vufb_db_import_files();
 	return vufb_db_get( 'vufeedback_pins' ) ?: array();
+}
+
+/* ------------------------------------------------------------------------
+ * Table storage (WordPress 2.0.0+). The comments, their replies and the hub
+ * outbox each have their own table, so a reply or a status change touches one
+ * row instead of rewriting every comment. The tables are created on activation
+ * and by vufb_hub_maybe_install(); see hub.php. These helpers only read and
+ * write rows, so they are safe to load everywhere even though the tables only
+ * exist on WordPress.
+ * --------------------------------------------------------------------- */
+
+/**
+ * The full name of one of the plugin's tables.
+ *
+ * @param string $which pins|replies|outbox.
+ * @return string
+ */
+function vufb_table_name( $which ) {
+	global $wpdb;
+	return $wpdb->prefix . 'vufeedback_' . $which;
+}
+
+/**
+ * Whether the comments table exists, so table storage can be used.
+ *
+ * @return bool
+ */
+function vufb_hub_tables_ready() {
+	if ( ! vufb_using_db() ) {
+		return false;
+	}
+	global $wpdb;
+	$table = vufb_table_name( 'pins' );
+	return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table;
+}
+
+/**
+ * A DATETIME from the database as an ISO-8601 UTC string, which is what the
+ * widget and the review page expect (the old file/option storage used
+ * gmdate('c')).
+ *
+ * @param string $dt DATETIME value (UTC).
+ * @return string
+ */
+function vufb_iso( $dt ) {
+	$t = $dt ? strtotime( $dt . ' UTC' ) : 0;
+	return gmdate( 'c', $t ?: time() );
+}
+
+/**
+ * One comment row, or null.
+ *
+ * @param string $uuid pin_uuid.
+ * @return array|null
+ */
+function vufb_table_get_pin( $uuid ) {
+	global $wpdb;
+	$pins = vufb_table_name( 'pins' );
+	return $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $pins WHERE pin_uuid = %s", $uuid ), ARRAY_A );
+}
+
+/**
+ * Add a comment. $fields are column => value.
+ *
+ * @param array $fields Columns.
+ * @return string pin_uuid.
+ */
+function vufb_table_insert_pin( array $fields ) {
+	global $wpdb;
+	$wpdb->insert( vufb_table_name( 'pins' ), $fields );
+	return (string) ( $fields['pin_uuid'] ?? '' );
+}
+
+/**
+ * Update a comment by pin_uuid. updated_at is set unless given.
+ *
+ * @param string $uuid   pin_uuid.
+ * @param array  $fields Columns to change.
+ * @return void
+ */
+function vufb_table_update_pin( $uuid, array $fields ) {
+	global $wpdb;
+	if ( ! isset( $fields['updated_at'] ) ) {
+		$fields['updated_at'] = gmdate( 'Y-m-d H:i:s' );
+	}
+	$wpdb->update( vufb_table_name( 'pins' ), $fields, array( 'pin_uuid' => $uuid ) );
+}
+
+/**
+ * Delete a comment and its replies.
+ *
+ * @param string $uuid pin_uuid.
+ * @return void
+ */
+function vufb_table_delete_pin( $uuid ) {
+	global $wpdb;
+	$wpdb->delete( vufb_table_name( 'replies' ), array( 'pin_uuid' => $uuid ) );
+	$wpdb->delete( vufb_table_name( 'pins' ), array( 'pin_uuid' => $uuid ) );
+}
+
+/**
+ * Add a reply to a comment and touch the comment's updated_at.
+ *
+ * @param string $uuid  pin_uuid.
+ * @param array  $reply direction, body, confirming, author, event_id, created_at.
+ * @return void
+ */
+function vufb_table_add_reply( $uuid, array $reply ) {
+	global $wpdb;
+	$wpdb->insert(
+		vufb_table_name( 'replies' ),
+		array(
+			'pin_uuid'   => $uuid,
+			'direction'  => 'down' === ( $reply['direction'] ?? '' ) ? 'down' : 'up',
+			'body'       => (string) ( $reply['body'] ?? '' ),
+			'confirming' => empty( $reply['confirming'] ) ? 0 : 1,
+			'author'     => (string) ( $reply['author'] ?? '' ),
+			'event_id'   => $reply['event_id'] ?? null,
+			'created_at' => $reply['created_at'] ?? gmdate( 'Y-m-d H:i:s' ),
+		)
+	);
+	$wpdb->update( vufb_table_name( 'pins' ), array( 'updated_at' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pin_uuid' => $uuid ) );
+}
+
+/**
+ * Whether a comment's amend.created event has reached the CRM. A public_id
+ * means it certainly has; otherwise the outbox row's status is the truth.
+ *
+ * @param array $row Comment row.
+ * @return bool
+ */
+function vufb_table_create_delivered( array $row ) {
+	if ( ! empty( $row['public_id'] ) ) {
+		return true;
+	}
+	if ( empty( $row['create_event_id'] ) ) {
+		return false;
+	}
+	global $wpdb;
+	$outbox = vufb_table_name( 'outbox' );
+	return 'delivered' === $wpdb->get_var( $wpdb->prepare( "SELECT status FROM $outbox WHERE event_id = %s", $row['create_event_id'] ) );
+}
+
+/**
+ * A comment row as the JS-facing shape the widget and review page expect.
+ *
+ * @param array      $row     Comment row.
+ * @param array|null $replies Reply rows, or null to fetch them.
+ * @return array
+ */
+function vufb_table_shape( array $row, $replies = null ) {
+	global $wpdb;
+	if ( null === $replies ) {
+		$rt      = vufb_table_name( 'replies' );
+		$replies = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $rt WHERE pin_uuid = %s ORDER BY created_at ASC, id ASC", $row['pin_uuid'] ), ARRAY_A );
+	}
+	$out_replies = array();
+	foreach ( (array) $replies as $r ) {
+		$out_replies[] = array(
+			'author'     => (string) $r['author'],
+			'text'       => (string) $r['body'],
+			'created'    => vufb_iso( $r['created_at'] ),
+			'confirming' => (bool) (int) $r['confirming'],
+			'direction'  => (string) $r['direction'],
+		);
+	}
+	$delivered = vufb_table_create_delivered( $row );
+	$locked    = ! empty( $row['public_id'] ) || $delivered;
+	return array(
+		'id'              => (string) $row['pin_uuid'],
+		'created'         => vufb_iso( $row['created_at'] ),
+		'status'          => (string) ( $row['status'] ?: 'with_the_team' ),
+		'page'            => (string) $row['page_path'],
+		'title'           => (string) $row['title'],
+		'author'          => (string) $row['author'],
+		'type'            => (string) $row['type'],
+		'priority'        => (string) $row['priority'],
+		'text'            => (string) $row['body'],
+		'selector'        => (string) $row['selector'],
+		'rx'              => (float) $row['rx'],
+		'ry'              => (float) $row['ry'],
+		'docX'            => (int) $row['doc_x'],
+		'docY'            => (int) $row['doc_y'],
+		'snippet'         => (string) $row['snippet'],
+		'viewport'        => (string) $row['viewport'],
+		'ua'              => (string) $row['ua'],
+		'replies'         => $out_replies,
+		'attachments'     => json_decode( $row['attachments'] ?: '[]', true ) ?: array(),
+		'public_id'       => $row['public_id'],
+		'hub_eligible'    => (int) $row['hub_eligible'],
+		'create_event_id' => $row['create_event_id'],
+		'delivered'       => $delivered,
+		'locked'          => (bool) $locked,
+		'deletable'       => ! $locked,
+	);
+}
+
+/**
+ * Every comment as the JS-facing shape, oldest first. With $since (a DATETIME
+ * or ISO string) only comments changed at or after it, for the REST sync.
+ *
+ * @param string|null $since Lower bound on updated_at.
+ * @return array
+ */
+function vufb_table_pins( $since = null ) {
+	global $wpdb;
+	$pins = vufb_table_name( 'pins' );
+	$rt   = vufb_table_name( 'replies' );
+
+	if ( $since ) {
+		$bound = gmdate( 'Y-m-d H:i:s', strtotime( $since ) ?: time() );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $pins WHERE updated_at >= %s ORDER BY created_at ASC, id ASC", $bound ), ARRAY_A );
+	} else {
+		$rows = $wpdb->get_results( "SELECT * FROM $pins ORDER BY created_at ASC, id ASC", ARRAY_A );
+	}
+	if ( ! $rows ) {
+		return array();
+	}
+
+	// One query for every reply, grouped by comment.
+	$uuids  = wp_list_pluck( $rows, 'pin_uuid' );
+	$place  = implode( ',', array_fill( 0, count( $uuids ), '%s' ) );
+	$reps   = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $rt WHERE pin_uuid IN ($place) ORDER BY created_at ASC, id ASC", $uuids ), ARRAY_A );
+	$by_pin = array();
+	foreach ( (array) $reps as $r ) {
+		$by_pin[ $r['pin_uuid'] ][] = $r;
+	}
+
+	$out = array();
+	foreach ( $rows as $row ) {
+		$out[] = vufb_table_shape( $row, $by_pin[ $row['pin_uuid'] ] ?? array() );
+	}
+	return $out;
 }
 
 /**

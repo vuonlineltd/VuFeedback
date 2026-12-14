@@ -13,21 +13,26 @@ external services, no accounts and no database.
 | `feedback.js` | The widget. Draws inside a shadow root so it never clashes with the site's CSS. Does nothing for visitors without a key. |
 | `feedback.php` | The API for plain HTML sites. On WordPress it loads WordPress and gives the same answers as the WordPress route. |
 | `api.php` | The request handler shared by both routes. |
-| `slack.php` | WordPress only: posts new comments to the site's Slack channel. |
-| `storage.php` | Reads and writes settings and comments: the database on WordPress, files on a plain HTML site. |
+| `slack.php` | WordPress only: posts new comments to the site's Slack channel (skipped when the CRM hub is connected). |
+| `hub.php` | WordPress only: CRM outbox, drain, REST inbound and table install when hub defines are set. |
+| `storage.php` | Reads and writes settings and comments: custom tables on WordPress 2.0+, files on a plain HTML site. |
 | `review.html` | Your triage view: filter, change status, delete, jump to each pin on its page, CSV export. |
-| `uninstall.php` | Removes VuFeedback's settings, comments and attachments when the plugin is deleted. |
+| `uninstall.php` | Removes VuFeedback's settings, comments, tables and attachments when the plugin is deleted. |
 | `data/` | Plain HTML sites only: settings, comments and uploads. Must be writable by PHP. Never committed. |
 
 ### Where the data lives, and how it's protected
 
-**WordPress:** settings and comments are in the database (options `vufeedback_config` and
-`vufeedback_pins`), and the widget reaches them through WordPress's own
-`admin-ajax.php?action=vufeedback`, which hosts never cache. Attachments go in
+**WordPress:** settings stay in the `vufeedback_config` option; from 2.0.0 comments live in
+custom tables (`wp_vufeedback_pins`, `_replies`, `_outbox`). The widget reaches them through
+WordPress's own `admin-ajax.php?action=vufeedback`, which hosts never cache. Attachments go in
 `wp-content/uploads/vufeedback-<random>/files/` under random names that are only listed in
 the protected comments, and are served through the API after a key check. This is the
 setup that works on WP Engine, where PHP files requested directly from a plugin folder
 cannot write files and plugin responses get cached.
+
+**Vu CRM hub (optional):** define `VUFEEDBACK_HUB_URL`, `VUFEEDBACK_HUB_KEY` and
+`VUFEEDBACK_HUB_SECRET` in `wp-config.php` to send new amends to the CRM. Status then comes
+from the CRM; Slack is off while connected.
 
 **Plain HTML:** settings and comments are JSON stored in `data/config.php` and
 `data/pins.php`. Each file starts with `<?php exit; ?>`, so requesting it from a browser
@@ -131,7 +136,8 @@ JSON body.
 | `list` | | client |
 | `add` | `{ "pin": {...} }` | client |
 | `reply` | `{ "id", "author", "text" }` | client |
-| `status` | `{ "id", "status": "open\|progress\|resolved" }` | admin |
+| `status` | `{ "id", "status" }` — WordPress: `with_the_team\|needs_your_answer\|done_please_check\|wont_do`; HTML: `open\|progress\|resolved` | admin |
+| `round_finished` | `{ "page_url" }` (hub connected) | client |
 | `delete` | `{ "id" }` | admin |
 | `upload` | multipart form: `id`, `author`, `files[]` | client |
 | `file&f=<fileid>` | GET; add `&dl=1` to download | client |

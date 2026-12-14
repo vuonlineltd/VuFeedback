@@ -13,7 +13,16 @@ delete_option( 'vufeedback_pins' );
 delete_option( 'vufeedback_lock' );
 delete_option( 'vufeedback_slack' );
 delete_option( 'vufeedback_slack_state' );
+delete_option( 'vufeedback_db_version' );
+delete_option( 'vufeedback_hub_lock' );
+delete_option( 'vufeedback_applied_events' );
 wp_clear_scheduled_hook( 'vufb_slack_flush' );
+wp_clear_scheduled_hook( 'vufb_hub_drain' );
+
+global $wpdb;
+foreach ( array( 'pins', 'replies', 'outbox' ) as $vufb_which ) {
+	$wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'vufeedback_' . $vufb_which ); // phpcs:ignore WordPress.DB.PreparedSQL
+}
 
 $vufb_uploads = wp_upload_dir( null, false );
 foreach ( glob( trailingslashit( $vufb_uploads['basedir'] ) . 'vufeedback-*', GLOB_ONLYDIR ) ?: array() as $vufb_dir ) {
