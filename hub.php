@@ -31,7 +31,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const VUFB_HUB_DB_VERSION = '2.0.1';
+const VUFB_HUB_DB_VERSION = '2.0.2';
 
 /* Delivery backoff: minutes-as-seconds between tries. After the last one the
  * event is marked failed. 1m, 5m, 30m, 2h, 6h. */
@@ -154,95 +154,167 @@ function vufb_hub_install_tables() {
 }
 
 /**
- * Move 1.x comments from the option into the tables, once. Old comments are
- * never sent to the CRM (hub_eligible 0), and the option is left in place as a
- * backup; a flag option stops it being read again.
- *
- * A half-finished run (OOM mid-migrate) is discarded and retried from the
- * option, which stays the source of truth until the migrated flag is set.
+ * Stop WordPress autoloading the comments option on every request. A large
+ * autoloaded option was exhausting 128M during block registration on upgrade.
  *
  * @return void
  */
-function vufb_hub_migrate_pins() {
+function vufb_hub_force_pins_not_autoloaded() {
+	static $done = false;
+	if ( $done || get_option( 'vufeedback_autoload_fixed' ) ) {
+		$done = true;
+		return;
+	}
+	global $wpdb;
+	$n = (int) $wpdb->query(
+		"UPDATE {$wpdb->options} SET autoload = 'no' WHERE option_name IN ('vufeedback_pins','vufeedback_config','vufeedback_slack','vufeedback_slack_state') AND autoload NOT IN ('no','off')"
+	);
+	if ( $n > 0 ) {
+		wp_cache_delete( 'alloptions', 'options' );
+	}
+	update_option( 'vufeedback_autoload_fixed', 1, false );
+	$done = true;
+}
+
+/**
+ * One pin from the 1.x option shape into the pins/replies tables.
+ *
+ * @param array $p Option pin.
+ * @return void
+ */
+function vufb_hub_migrate_one_pin( array $p ) {
+	static $status_map = null;
+	if ( null === $status_map ) {
+		$status_map = array(
+			'open'     => 'with_the_team',
+			'progress' => 'with_the_team',
+			'resolved' => 'done_please_check',
+		);
+	}
+
+	$uuid = wp_generate_uuid4();
+	$page = (string) ( $p['page'] ?? '' );
+	$url  = ( $page && preg_match( '#^https?://#i', $page ) ) ? $page : home_url( $page );
+	$when = ! empty( $p['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $p['created'] ) ?: time() ) : gmdate( 'Y-m-d H:i:s' );
+
+	vufb_table_insert_pin(
+		array(
+			'pin_uuid'     => $uuid,
+			'page_url'     => $url,
+			'page_path'    => $page,
+			'title'        => vufb_hub_clip( (string) ( $p['title'] ?? '' ), 200 ),
+			'author'       => vufb_hub_clip( (string) ( $p['author'] ?? '' ), 80 ),
+			'type'         => vufb_hub_clip( (string) ( $p['type'] ?? 'change' ), 20 ),
+			'priority'     => vufb_hub_clip( (string) ( $p['priority'] ?? 'normal' ), 20 ),
+			'body'         => (string) ( $p['text'] ?? '' ),
+			'selector'     => (string) ( $p['selector'] ?? '' ),
+			'snippet'      => vufb_hub_clip( (string) ( $p['snippet'] ?? '' ), 160 ),
+			'rx'           => (float) ( $p['rx'] ?? 0.5 ),
+			'ry'           => (float) ( $p['ry'] ?? 0.5 ),
+			'doc_x'        => (int) ( $p['docX'] ?? 0 ),
+			'doc_y'        => (int) ( $p['docY'] ?? 0 ),
+			'viewport'     => vufb_hub_clip( (string) ( $p['viewport'] ?? '' ), 40 ),
+			'offset_xy'    => (int) ( $p['docX'] ?? 0 ) . ',' . (int) ( $p['docY'] ?? 0 ),
+			'ua'           => vufb_hub_clip( (string) ( $p['ua'] ?? '' ), 300 ),
+			'status'       => $status_map[ $p['status'] ?? '' ] ?? 'with_the_team',
+			'hub_eligible' => 0,
+			'attachments'  => wp_json_encode( $p['attachments'] ?? array() ),
+			'created_at'   => $when,
+			'updated_at'   => $when,
+		)
+	);
+	foreach ( (array) ( $p['replies'] ?? array() ) as $r ) {
+		vufb_table_add_reply(
+			$uuid,
+			array(
+				'direction'  => 'up',
+				'body'       => (string) ( $r['text'] ?? '' ),
+				'confirming' => 0,
+				'author'     => vufb_hub_clip( (string) ( $r['author'] ?? '' ), 80 ),
+				'created_at' => ! empty( $r['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $r['created'] ) ?: time() ) : $when,
+			)
+		);
+	}
+}
+
+/**
+ * Move a few 1.x comments into the tables per cron tick. Never runs during
+ * plugin load / init / admin_init — those paths OOM'd 128M hosts.
+ *
+ * The option stays the live source until the migrated flag is set, so the site
+ * keeps working while batches run.
+ *
+ * @return void
+ */
+function vufb_hub_migrate_batch() {
 	global $wpdb;
 	if ( get_option( 'vufeedback_pins_migrated' ) ) {
 		return;
 	}
-
-	if ( function_exists( 'wp_raise_memory_limit' ) ) {
-		wp_raise_memory_limit( 'admin' );
-	}
-
-	$pins_table    = vufb_table_name( 'pins' );
-	$replies_table = vufb_table_name( 'replies' );
-	$old           = vufb_db_get( 'vufeedback_pins' );
-
-	if ( ! is_array( $old ) || ! $old ) {
-		update_option( 'vufeedback_pins_migrated', 1, false );
+	if ( ! vufb_hub_tables_ready() ) {
 		return;
 	}
 
-	// Drop any partial rows from a previous attempt; the option is still intact.
-	// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names from vufb_table_name().
-	$wpdb->query( "TRUNCATE TABLE $replies_table" );
-	// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-	$wpdb->query( "TRUNCATE TABLE $pins_table" );
-
-	$status_map = array(
-		'open'     => 'with_the_team',
-		'progress' => 'with_the_team',
-		'resolved' => 'done_please_check',
-	);
-
-	while ( $old ) {
-		$p    = array_shift( $old );
-		$uuid = wp_generate_uuid4();
-		$page = (string) ( $p['page'] ?? '' );
-		$url  = ( $page && preg_match( '#^https?://#i', $page ) ) ? $page : home_url( $page );
-		$when = ! empty( $p['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $p['created'] ) ?: time() ) : gmdate( 'Y-m-d H:i:s' );
-
-		vufb_table_insert_pin(
-			array(
-				'pin_uuid'     => $uuid,
-				'page_url'     => $url,
-				'page_path'    => $page,
-				'title'        => vufb_hub_clip( (string) ( $p['title'] ?? '' ), 200 ),
-				'author'       => vufb_hub_clip( (string) ( $p['author'] ?? '' ), 80 ),
-				'type'         => vufb_hub_clip( (string) ( $p['type'] ?? 'change' ), 20 ),
-				'priority'     => vufb_hub_clip( (string) ( $p['priority'] ?? 'normal' ), 20 ),
-				'body'         => (string) ( $p['text'] ?? '' ),
-				'selector'     => (string) ( $p['selector'] ?? '' ),
-				'snippet'      => vufb_hub_clip( (string) ( $p['snippet'] ?? '' ), 160 ),
-				'rx'           => (float) ( $p['rx'] ?? 0.5 ),
-				'ry'           => (float) ( $p['ry'] ?? 0.5 ),
-				'doc_x'        => (int) ( $p['docX'] ?? 0 ),
-				'doc_y'        => (int) ( $p['docY'] ?? 0 ),
-				'viewport'     => vufb_hub_clip( (string) ( $p['viewport'] ?? '' ), 40 ),
-				'offset_xy'    => (int) ( $p['docX'] ?? 0 ) . ',' . (int) ( $p['docY'] ?? 0 ),
-				'ua'           => vufb_hub_clip( (string) ( $p['ua'] ?? '' ), 300 ),
-				'status'       => $status_map[ $p['status'] ?? '' ] ?? 'with_the_team',
-				'hub_eligible' => 0,
-				'attachments'  => wp_json_encode( $p['attachments'] ?? array() ),
-				'created_at'   => $when,
-				'updated_at'   => $when,
-			)
-		);
-		foreach ( (array) ( $p['replies'] ?? array() ) as $r ) {
-			vufb_table_add_reply(
-				$uuid,
-				array(
-					'direction'  => 'up',
-					'body'       => (string) ( $r['text'] ?? '' ),
-					'confirming' => 0,
-					'author'     => vufb_hub_clip( (string) ( $r['author'] ?? '' ), 80 ),
-					'created_at' => ! empty( $r['created'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( $r['created'] ) ?: time() ) : $when,
-				)
-			);
-		}
-		unset( $p, $r, $uuid, $page, $url, $when );
+	// Hosts often pin PHP at 128M; try to climb for this background job only.
+	if ( function_exists( 'wp_raise_memory_limit' ) ) {
+		wp_raise_memory_limit( 'admin' );
+	}
+	if ( function_exists( 'ini_set' ) ) {
+		@ini_set( 'memory_limit', '512M' ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed
 	}
 
-	update_option( 'vufeedback_pins_migrated', 1, false );
+	$raw_len = (int) $wpdb->get_var(
+		$wpdb->prepare(
+			"SELECT LENGTH(option_value) FROM {$wpdb->options} WHERE option_name = %s",
+			'vufeedback_pins'
+		)
+	);
+	if ( $raw_len < 10 ) {
+		update_option( 'vufeedback_pins_migrated', 1, false );
+		delete_option( 'vufeedback_pins_migrate_at' );
+		return;
+	}
+
+	$old = vufb_db_get( 'vufeedback_pins' );
+	if ( ! is_array( $old ) || ! $old ) {
+		update_option( 'vufeedback_pins_migrated', 1, false );
+		delete_option( 'vufeedback_pins_migrate_at' );
+		return;
+	}
+
+	$count = count( $old );
+	$at    = (int) get_option( 'vufeedback_pins_migrate_at', 0 );
+	if ( 0 === $at ) {
+		$pins_table    = vufb_table_name( 'pins' );
+		$replies_table = vufb_table_name( 'replies' );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names from vufb_table_name().
+		$wpdb->query( "TRUNCATE TABLE $replies_table" );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( "TRUNCATE TABLE $pins_table" );
+	}
+
+	$batch = 3;
+	$slice = array_slice( $old, $at, $batch );
+	unset( $old );
+	foreach ( $slice as $p ) {
+		if ( is_array( $p ) ) {
+			vufb_hub_migrate_one_pin( $p );
+		}
+	}
+	$moved = count( $slice );
+	unset( $slice, $p );
+
+	$at += $moved;
+	if ( $at >= $count || 0 === $moved ) {
+		update_option( 'vufeedback_pins_migrated', 1, false );
+		delete_option( 'vufeedback_pins_migrate_at' );
+		return;
+	}
+
+	update_option( 'vufeedback_pins_migrate_at', $at, false );
+	if ( ! wp_next_scheduled( 'vufb_hub_migrate_batch' ) ) {
+		wp_schedule_single_event( time() + 2, 'vufb_hub_migrate_batch' );
+	}
 }
 
 /**
@@ -258,29 +330,43 @@ function vufb_hub_add_cap() {
 }
 
 /**
- * Create the tables, bring old comments across, add the capability. Safe to
- * call again: dbDelta and the migration flag make it a no-op once done.
+ * Lightweight install: tables, capability, cron. Does not load or migrate
+ * comments — that is scheduled separately so activation cannot OOM the site.
  *
  * @return void
  */
 function vufb_hub_install() {
-	if ( function_exists( 'wp_raise_memory_limit' ) ) {
-		wp_raise_memory_limit( 'admin' );
-	}
+	vufb_hub_force_pins_not_autoloaded();
 	vufb_hub_install_tables();
-	if ( function_exists( 'vufb_db_import_files' ) ) {
-		vufb_db_import_files(); // Pull any file/1.2 data into the option first…
-	}
-	vufb_hub_migrate_pins();    // …then the option into the tables.
 	vufb_hub_add_cap();
 	vufb_hub_schedule_cron();
 	update_option( 'vufeedback_db_version', VUFB_HUB_DB_VERSION, false );
+
+	if ( get_option( 'vufeedback_pins_migrated' ) ) {
+		return;
+	}
+
+	// Peek at size without unserializing the whole option into PHP.
+	global $wpdb;
+	$raw_len = (int) $wpdb->get_var(
+		$wpdb->prepare(
+			"SELECT LENGTH(option_value) FROM {$wpdb->options} WHERE option_name = %s",
+			'vufeedback_pins'
+		)
+	);
+	if ( $raw_len < 10 ) {
+		update_option( 'vufeedback_pins_migrated', 1, false );
+		return;
+	}
+
+	if ( ! wp_next_scheduled( 'vufb_hub_migrate_batch' ) ) {
+		wp_schedule_single_event( time() + 5, 'vufb_hub_migrate_batch' );
+	}
 }
 
 /**
- * Run the install when the stored schema version is behind. Hooked to
- * admin_init (not front-end init — migrating on init OOM'd 128M sites while
- * WordPress was still loading blocks). Also called from the ajax API.
+ * Run the light install when the stored schema version is behind. Hooked to
+ * admin_init and the ajax API — never to front-end init.
  *
  * @return void
  */
@@ -626,6 +712,7 @@ add_filter(
 );
 
 add_action( 'vufb_hub_drain', 'vufb_hub_drain' );
+add_action( 'vufb_hub_migrate_batch', 'vufb_hub_migrate_batch' );
 
 /**
  * Schedule the once-a-minute drain if it isn't already.

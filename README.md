@@ -43,8 +43,9 @@ response to another.
 
 ## Install on WordPress
 
-1. Upload the folder as `wp-content/plugins/vufeedback/` (zip it and use Plugins > Add New >
-   Upload, or deploy it with the site).
+1. Upload the folder as `wp-content/plugins/VuFeedback/` (zip it and use Plugins > Add New >
+   Upload, or deploy it with the site). Keep that exact folder name on upgrades so WordPress
+   still finds `VuFeedback/vufeedback.php`.
 2. Activate **VuFeedback**. Keys are generated for that site.
 3. **Settings > VuFeedback** shows the client link, your admin link and a button to the review
    page, and lets you regenerate keys or switch the widget off. A red notice appears if `data/`

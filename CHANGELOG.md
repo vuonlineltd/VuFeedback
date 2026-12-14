@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.2 — 2026-12-14
+
+- **Fix:** activation / admin load no longer migrates comments in-request (that still
+  exhausted 128M during block registration on vudigital). Install only creates tables,
+  turns off autoload on the comments option, and schedules a background batch migrate.
+  Until batches finish the site keeps using the 1.5.0 option storage.
+
 ## 2.0.1 — 2026-12-14
 
 - **Fix:** upgrading from 1.5.0 on 128M PHP memory could fatal during `init` while

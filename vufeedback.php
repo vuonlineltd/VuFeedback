@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VuFeedback
  * Description: On-page feedback pins for client review. Loads only for visitors with a review key. Settings > VuFeedback.
- * Version:     2.0.1
+ * Version:     2.0.2
  * Author:      Vu Digital
  * Author URI:  https://vudigital.co.uk
  * Update URI:  false
@@ -29,8 +29,20 @@ function vufb_key() {
 	return bin2hex( random_bytes( 8 ) );
 }
 
-/* First activation: generate keys so it works out of the box, create the
- * tables, bring old comments across and schedule the hub drain. */
+/* First thing: stop the comments option riding in alloptions. Must run every
+ * request until the row is fixed — the next request then boots with room to spare. */
+add_action(
+	'plugins_loaded',
+	static function () {
+		if ( function_exists( 'vufb_hub_force_pins_not_autoloaded' ) ) {
+			vufb_hub_force_pins_not_autoloaded();
+		}
+	},
+	0
+);
+
+/* First activation: generate keys and create empty tables. Comment migration
+ * is scheduled in the background so activation cannot exhaust PHP memory. */
 register_activation_hook(
 	__FILE__,
 	function () {
@@ -47,12 +59,13 @@ register_activation_hook(
 	}
 );
 
-/* Deactivation: stop any Slack summary and the hub drain that were waiting. */
+/* Deactivation: stop Slack, hub drain and any in-flight migrate batches. */
 register_deactivation_hook(
 	__FILE__,
 	function () {
 		wp_clear_scheduled_hook( 'vufb_slack_flush' );
 		wp_clear_scheduled_hook( 'vufb_hub_drain' );
+		wp_clear_scheduled_hook( 'vufb_hub_migrate_batch' );
 	}
 );
 
