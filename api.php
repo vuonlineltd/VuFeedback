@@ -169,10 +169,16 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	        echo json_encode(['pin' => $pin]);
 
 	        // Queue the CRM event only after the comment is safely saved.
+	        // Files chosen with the comment arrive on the following upload, so
+	        // hold amend.created until that upload lands (or the hold times out).
 	        if ($hub) {
 	            $email = (function_exists('is_user_logged_in') && is_user_logged_in()) ? wp_get_current_user()->user_email : null;
 	            $shot  = is_string($p['screenshot'] ?? null) ? $p['screenshot'] : '';
-	            vufb_outbox_enqueue('amend.created', $uuid, vufb_hub_envelope_created($row, $email, $create_event, $shot), $create_event);
+	            if (!empty($body['files_pending'])) {
+	                vufb_hub_hold_created($uuid, $create_event, $email, $shot);
+	            } else {
+	                vufb_hub_enqueue_created($row, $email, $create_event, $shot);
+	            }
 	            vufb_hub_schedule_drain();
 	        }
 	        if (!$hub && function_exists('vufb_slack_notify')) vufb_slack_notify('comment', $pin['author'], $pin['page'], $pin['text'], $isAdmin);
@@ -214,7 +220,8 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	    if ($db) {
 	        $id = vufb_clean($body['id'] ?? '', 64);
 	        if ($text === '' && $confirming) $text = 'This looks right';
-	        if ($text === '') { http_response_code(422); echo json_encode(['error' => 'empty']); exit; }
+	        $files_pending = !empty($body['files_pending']);
+	        if ($text === '' && !$files_pending) { http_response_code(422); echo json_encode(['error' => 'empty']); exit; }
 	        $row = vufb_table_get_pin($id);
 	        if (!$row) { http_response_code(404); echo json_encode(['error' => 'not found']); exit; }
 	        $reply_event = ((int)$row['hub_eligible'] && $hub) ? wp_generate_uuid4() : null;
@@ -223,7 +230,11 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	        echo json_encode(['pin' => $pin]);
 	        if ($reply_event) {
 	            $email = (function_exists('is_user_logged_in') && is_user_logged_in()) ? wp_get_current_user()->user_email : null;
-	            vufb_outbox_enqueue('amend.replied', $id, vufb_hub_envelope_replied($row, $text, $author, $confirming, $email, $reply_event), $reply_event);
+	            if ($files_pending) {
+	                vufb_hub_hold_replied($id, $reply_event, $text, $author, $confirming, $email);
+	            } else {
+	                vufb_hub_enqueue_replied($row, $text, $author, $confirming, $email, $reply_event);
+	            }
 	            vufb_hub_schedule_drain();
 	        }
 	        if (!$hub && function_exists('vufb_slack_notify')) vufb_slack_notify('reply', $author, $pin['page'], $text, $isAdmin);
@@ -283,6 +294,7 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	        // Drop any create/reply events still waiting to go out.
 	        global $wpdb;
 	        $wpdb->delete(vufb_table_name('outbox'), ['pin_uuid' => $id, 'status' => 'pending']);
+	        if (function_exists('vufb_hub_pending_clear')) vufb_hub_pending_clear($id);
 	        vufb_table_delete_pin($id);
 	        echo json_encode(['ok' => true]);
 	        break;
@@ -334,7 +346,13 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	        if (!$row) { foreach ($new as $a) @unlink(VUFB_FILES_DIR . '/' . $a['id']); http_response_code(404); echo json_encode(['error' => 'not found']); exit; }
 	        $merged = array_merge(json_decode($row['attachments'] ?: '[]', true) ?: [], $new);
 	        vufb_table_update_pin($id, ['attachments' => wp_json_encode($merged)]);
-	        echo json_encode(['pin' => vufb_table_shape(vufb_table_get_pin($id)), 'rejected' => $rejected]);
+	        $fresh = vufb_table_get_pin($id);
+	        echo json_encode(['pin' => vufb_table_shape($fresh), 'rejected' => $rejected]);
+	        if ($hub && $fresh) {
+	            $email = (function_exists('is_user_logged_in') && is_user_logged_in()) ? wp_get_current_user()->user_email : null;
+	            vufb_hub_after_upload($fresh, $new, $email);
+	            vufb_hub_schedule_drain();
+	        }
 	        break;
 	    }
 	    $pin = vufb_save(function (&$pins) use ($id, $new) {
@@ -383,6 +401,19 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	    });
 	    if (!$pin) { http_response_code(404); echo json_encode(['error' => 'not found']); exit; }
 	    echo json_encode(['pin' => $pin]);
+	    break;
+
+	case 'hub_release':
+	    // Upload failed after a comment or reply was saved: send that message without files.
+	    if (!$hub) { echo json_encode(['ok' => true]); break; }
+	    $id  = vufb_clean($body['id'] ?? '', 64);
+	    $row = vufb_table_get_pin($id);
+	    if ($row) {
+	        while (vufb_hub_release_pending($row, [])) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedWhile
+	        }
+	        vufb_hub_schedule_drain();
+	    }
+	    echo json_encode(['ok' => true]);
 	    break;
 
 	default:

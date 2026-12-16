@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.6 — 2026-12-16
+
+- **Pin files to the Vu CRM.** Files chosen with a new comment go on
+  `amend.created` `data.files`. Files chosen with a reply go on that
+  `amend.replied`. Files added later, or files that will not fit beside the
+  element screenshot, go on `amend.attached`. The site still stores every
+  allowed upload. SVG, Office, zip, video and anything the CRM would reject
+  stay on the site and are left off the event. The pin list never returns a
+  data URL.
+
 ## 2.0.5 — 2026-12-16
 
 - **Fix:** pins stayed in document coordinates on a host that did not scroll with

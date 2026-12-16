@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VuFeedback
  * Description: On-page feedback pins for client review. Loads only for visitors with a review key. Settings > VuFeedback.
- * Version:     2.0.5
+ * Version:     2.0.6
  * Author:      Vu Digital
  * Author URI:  https://vudigital.co.uk
  * Update URI:  false

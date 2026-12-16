@@ -384,7 +384,7 @@ function vufb_hub_maybe_install() {
 /**
  * Wrap event data in the CRM envelope (§2 of the amend hub brief).
  *
- * @param string      $event    amend.created|amend.replied|amend.round_finished.
+ * @param string      $event    amend.created|amend.replied|amend.attached|amend.round_finished.
  * @param string      $event_id The event's id (also the idempotency key).
  * @param array       $data     The event's payload.
  * @param string|null $pin_uuid Pin id for subject, or null for round_finished.
@@ -475,7 +475,7 @@ function vufb_hub_fit_created( array $envelope ) {
  * @param string      $screenshot Optional JPEG/PNG/WebP data URL.
  * @return array
  */
-function vufb_hub_envelope_created( array $row, $email, $event_id, $screenshot = '' ) {
+function vufb_hub_envelope_created( array $row, $email, $event_id, $screenshot = '', array $files = array() ) {
 	// The CRM wants the viewport width only; the full "1440x900" stays in the DB.
 	$width = $row['viewport'] ? (string) (int) explode( 'x', (string) $row['viewport'] )[0] : '';
 	$data  = array(
@@ -489,7 +489,7 @@ function vufb_hub_envelope_created( array $row, $email, $event_id, $screenshot =
 		'is_product'        => (bool) (int) $row['is_product'],
 		'body'              => vufb_hub_clip( (string) $row['body'], 5000 ),
 		'reviewer_email'    => $email,
-		'files'             => array(),
+		'files'             => $files,
 	);
 	$shot = vufb_hub_screenshot( $screenshot );
 	if ( '' !== $shot ) {
@@ -509,15 +509,513 @@ function vufb_hub_envelope_created( array $row, $email, $event_id, $screenshot =
  * @param string      $event_id   Event id.
  * @return array
  */
-function vufb_hub_envelope_replied( array $row, $body, $author, $confirming, $email, $event_id ) {
+function vufb_hub_envelope_replied( array $row, $body, $author, $confirming, $email, $event_id, array $files = array() ) {
 	unset( $author );
 	$data = array(
 		'source_pin_id'  => $row['pin_uuid'],
 		'body'           => vufb_hub_clip( (string) $body, 5000 ),
 		'reviewer_email' => $email,
 		'confirming'     => (bool) $confirming,
+		'files'          => $files,
 	);
 	return vufb_hub_wrap( 'amend.replied', $event_id, $data, $row['pin_uuid'] );
+}
+
+/**
+ * The amend.attached envelope: files added after the comment or reply was sent,
+ * or files that did not fit on amend.created.
+ *
+ * @param array       $row      Comment row.
+ * @param array       $files    At least one CRM file object.
+ * @param string      $body     Short note, or ''.
+ * @param string|null $email    Reviewer email, or null.
+ * @param string      $event_id Event id.
+ * @return array
+ */
+function vufb_hub_envelope_attached( array $row, array $files, $body, $email, $event_id ) {
+	$data = array(
+		'source_pin_id'  => $row['pin_uuid'],
+		'body'           => vufb_hub_clip( (string) $body, 5000 ),
+		'reviewer_email' => $email,
+		'files'          => $files,
+	);
+	return vufb_hub_wrap( 'amend.attached', $event_id, $data, $row['pin_uuid'] );
+}
+
+/**
+ * Original filename only, as the CRM stores it.
+ *
+ * @param string $name Client filename, possibly a path.
+ * @return string
+ */
+function vufb_hub_file_name( $name ) {
+	$name = str_replace( '\\', '/', (string) $name );
+	$base = basename( $name );
+	$base = preg_replace( '/[\x00-\x1F\x7F]/', '', $base );
+	$base = is_string( $base ) ? trim( $base ) : '';
+	if ( '' === $base || '.' === $base || '..' === $base ) {
+		$base = 'file';
+	}
+	return function_exists( 'mb_substr' ) ? mb_substr( $base, 0, 80 ) : substr( $base, 0, 80 );
+}
+
+/**
+ * True when a PDF is the kind the CRM will accept.
+ *
+ * @param string $bytes File bytes.
+ * @return bool
+ */
+function vufb_hub_pdf_ok( $bytes ) {
+	if ( ! is_string( $bytes ) || strncmp( $bytes, '%PDF-', 5 ) !== 0 ) {
+		return false;
+	}
+	if ( preg_match( '/\/(?:JavaScript|JS|Launch|OpenAction|AA|EmbeddedFile|RichMedia|SubmitForm|ImportData)\b/i', $bytes ) ) {
+		return false;
+	}
+	return false === stripos( $bytes, 'javascript:' );
+}
+
+/**
+ * Shrink a photo to a JPEG that fits the CRM's 200000-byte file limit.
+ *
+ * @param string $bytes Image bytes.
+ * @return string JPEG bytes, or ''.
+ */
+function vufb_hub_shrink_jpeg( $bytes ) {
+	if ( ! function_exists( 'imagecreatefromstring' ) || ! function_exists( 'imagejpeg' ) ) {
+		return '';
+	}
+	$im = @imagecreatefromstring( $bytes );
+	if ( ! $im ) {
+		return '';
+	}
+	if ( function_exists( 'imagepalettetotruecolor' ) ) {
+		@imagepalettetotruecolor( $im );
+	}
+	$w      = imagesx( $im );
+	$h      = imagesy( $im );
+	$canvas = imagecreatetruecolor( max( 1, $w ), max( 1, $h ) );
+	$white  = imagecolorallocate( $canvas, 255, 255, 255 );
+	imagefilledrectangle( $canvas, 0, 0, $w, $h, $white );
+	imagecopy( $canvas, $im, 0, 0, 0, 0, $w, $h );
+	imagedestroy( $im );
+	$im = $canvas;
+
+	for ( $pass = 0; $pass < 8; $pass++ ) {
+		foreach ( array( 82, 72, 62, 52, 42 ) as $quality ) {
+			ob_start();
+			imagejpeg( $im, null, $quality );
+			$out = ob_get_clean();
+			if ( is_string( $out ) && '' !== $out && strlen( $out ) <= 200000 ) {
+				imagedestroy( $im );
+				return $out;
+			}
+		}
+		$nw   = max( 1, (int) floor( imagesx( $im ) * 0.75 ) );
+		$nh   = max( 1, (int) floor( imagesy( $im ) * 0.75 ) );
+		$next = imagecreatetruecolor( $nw, $nh );
+		imagecopyresampled( $next, $im, 0, 0, 0, 0, $nw, $nh, imagesx( $im ), imagesy( $im ) );
+		imagedestroy( $im );
+		$im = $next;
+	}
+	imagedestroy( $im );
+	return '';
+}
+
+/**
+ * One CRM file object, or null when the file must stay on the site.
+ *
+ * @param string $path      Stored file path.
+ * @param string $orig_name Original filename.
+ * @return array{name:string,data:string}|null
+ */
+function vufb_hub_prepare_file( $path, $orig_name ) {
+	if ( ! is_string( $path ) || ! is_file( $path ) ) {
+		return null;
+	}
+	$bytes = file_get_contents( $path );
+	if ( ! is_string( $bytes ) || '' === $bytes ) {
+		return null;
+	}
+	$name = vufb_hub_file_name( $orig_name );
+
+	if ( strncmp( $bytes, '%PDF-', 5 ) === 0 ) {
+		if ( ! vufb_hub_pdf_ok( $bytes ) || strlen( $bytes ) > 200000 ) {
+			return null;
+		}
+		return array(
+			'name' => $name,
+			'data' => 'data:application/pdf;base64,' . base64_encode( $bytes ),
+		);
+	}
+
+	if ( ! function_exists( 'getimagesizefromstring' ) ) {
+		return null;
+	}
+	$info = @getimagesizefromstring( $bytes );
+	if ( ! is_array( $info ) || empty( $info['mime'] ) ) {
+		return null;
+	}
+	$mime = (string) $info['mime'];
+	if ( ! in_array( $mime, array( 'image/jpeg', 'image/png', 'image/webp', 'image/gif' ), true ) ) {
+		return null;
+	}
+
+	if ( strlen( $bytes ) > 200000 ) {
+		$jpeg = vufb_hub_shrink_jpeg( $bytes );
+		if ( '' === $jpeg ) {
+			return null;
+		}
+		$stem = preg_replace( '/\.[^.]+$/', '', $name );
+		return array(
+			'name' => ( is_string( $stem ) && '' !== $stem ? $stem : 'file' ) . '.jpg',
+			'data' => 'data:image/jpeg;base64,' . base64_encode( $jpeg ),
+		);
+	}
+
+	return array(
+		'name' => $name,
+		'data' => 'data:' . $mime . ';base64,' . base64_encode( $bytes ),
+	);
+}
+
+/**
+ * Decoded size of a CRM file object.
+ *
+ * @param array $file File object.
+ * @return int
+ */
+function vufb_hub_file_bytes( array $file ) {
+	$data = isset( $file['data'] ) ? (string) $file['data'] : '';
+	$pos  = strpos( $data, ',' );
+	if ( false === $pos ) {
+		return 0;
+	}
+	$raw = base64_decode( preg_replace( '/\s+/', '', substr( $data, $pos + 1 ) ), true );
+	return is_string( $raw ) ? strlen( $raw ) : 0;
+}
+
+/**
+ * CRM-safe files from newly stored site attachments.
+ *
+ * @param array $attachments Attachment rows just saved on the pin.
+ * @return array
+ */
+function vufb_hub_files_from_attachments( array $attachments ) {
+	$dir   = function_exists( 'vufb_files_dir' ) ? vufb_files_dir() : '';
+	$files = array();
+	foreach ( $attachments as $a ) {
+		if ( ! is_array( $a ) || empty( $a['id'] ) ) {
+			continue;
+		}
+		$prepared = vufb_hub_prepare_file( $dir . '/' . $a['id'], isset( $a['name'] ) ? (string) $a['name'] : '' );
+		if ( null !== $prepared ) {
+			$files[] = $prepared;
+		}
+	}
+	return $files;
+}
+
+/**
+ * Take the next batch that meets the 3-file and 400000-byte limits.
+ *
+ * @param array $files Remaining files, consumed in place.
+ * @return array
+ */
+function vufb_hub_take_file_batch( array &$files ) {
+	$batch = array();
+	$total = 0;
+	$rest  = array();
+	foreach ( $files as $file ) {
+		$len = vufb_hub_file_bytes( $file );
+		if ( $len < 1 || $len > 200000 ) {
+			continue;
+		}
+		if ( count( $batch ) < 3 && ( $total + $len ) <= 400000 ) {
+			$batch[] = $file;
+			$total  += $len;
+		} else {
+			$rest[] = $file;
+		}
+	}
+	$files = $rest;
+	return $batch;
+}
+
+/**
+ * Byte length of the JSON the drain will sign.
+ *
+ * @param array $envelope Envelope.
+ * @return int
+ */
+function vufb_hub_json_len( array $envelope ) {
+	$json = wp_json_encode( $envelope );
+	return is_string( $json ) ? strlen( $json ) : 0;
+}
+
+/**
+ * Put as many files as fit on this event. Create keeps the screenshot when
+ * screenshot plus files would exceed 786432 bytes, and leaves those files
+ * for amend.attached.
+ *
+ * @param array $envelope Envelope, already wrapped.
+ * @param array $files    Candidate files.
+ * @return array{0:array,1:array} Envelope and leftover files.
+ */
+function vufb_hub_fit_files( array $envelope, array $files ) {
+	$event = isset( $envelope['event'] ) ? (string) $envelope['event'] : '';
+	$batch = vufb_hub_take_file_batch( $files );
+	$envelope['data']['files'] = $batch;
+
+	$has_shot = ( 'amend.created' === $event && ! empty( $envelope['data']['screenshot'] ) );
+	if ( $has_shot && vufb_hub_json_len( $envelope ) > 786432 ) {
+		$files                      = array_merge( $batch, $files );
+		$envelope['data']['files']  = array();
+		$batch                      = array();
+	}
+
+	while ( $batch && vufb_hub_json_len( $envelope ) > 786432 ) {
+		$dropped = array_pop( $batch );
+		array_unshift( $files, $dropped );
+		$envelope['data']['files'] = $batch;
+	}
+
+	if ( vufb_hub_json_len( $envelope ) > 786432 && isset( $envelope['data']['screenshot'] ) ) {
+		unset( $envelope['data']['screenshot'] );
+	}
+
+	return array( $envelope, $files );
+}
+
+/**
+ * Queue leftover CRM files as one or more amend.attached events.
+ *
+ * @param array       $row   Comment row.
+ * @param string|null $email Reviewer email, or null.
+ * @param array       $files Leftover files.
+ * @param string      $body  Short note, or ''.
+ * @return void
+ */
+function vufb_hub_enqueue_attached( array $row, $email, array $files, $body = '' ) {
+	while ( $files ) {
+		$event_id = wp_generate_uuid4();
+		$envelope = vufb_hub_envelope_attached( $row, array(), $body, $email, $event_id );
+		list( $envelope, $files ) = vufb_hub_fit_files( $envelope, $files );
+		if ( empty( $envelope['data']['files'] ) ) {
+			break;
+		}
+		vufb_outbox_enqueue( 'amend.attached', $row['pin_uuid'], $envelope, $event_id );
+	}
+}
+
+/**
+ * Queue amend.created, putting files on it when they fit with the screenshot.
+ *
+ * @param array       $row        Comment row.
+ * @param string|null $email      Reviewer email, or null.
+ * @param string      $event_id   Create event id.
+ * @param string      $screenshot Screenshot data URL, or ''.
+ * @param array       $files      CRM-safe files chosen with the comment.
+ * @return void
+ */
+function vufb_hub_enqueue_created( array $row, $email, $event_id, $screenshot, array $files = array() ) {
+	$envelope = vufb_hub_envelope_created( $row, $email, $event_id, $screenshot, array() );
+	list( $envelope, $leftover ) = vufb_hub_fit_files( $envelope, $files );
+	vufb_outbox_enqueue( 'amend.created', $row['pin_uuid'], $envelope, $event_id );
+	if ( $leftover ) {
+		vufb_hub_enqueue_attached( $row, $email, $leftover, '' );
+	}
+}
+
+/**
+ * Queue amend.replied with the files chosen with that reply.
+ *
+ * @param array       $row        Comment row.
+ * @param string      $body       Reply text.
+ * @param string      $author     Author (local only).
+ * @param bool        $confirming Confirming flag.
+ * @param string|null $email      Reviewer email, or null.
+ * @param string      $event_id   Reply event id.
+ * @param array       $files      CRM-safe files.
+ * @return void
+ */
+function vufb_hub_enqueue_replied( array $row, $body, $author, $confirming, $email, $event_id, array $files = array() ) {
+	$envelope = vufb_hub_envelope_replied( $row, $body, $author, $confirming, $email, $event_id, array() );
+	list( $envelope, $leftover ) = vufb_hub_fit_files( $envelope, $files );
+	vufb_outbox_enqueue( 'amend.replied', $row['pin_uuid'], $envelope, $event_id );
+	if ( $leftover ) {
+		vufb_hub_enqueue_attached( $row, $email, $leftover, '' );
+	}
+}
+
+/**
+ * Pending create/reply events waiting for the files chosen with that message.
+ *
+ * @return array
+ */
+function vufb_hub_pending_all() {
+	$all = get_option( 'vufeedback_hub_pending', array() );
+	return is_array( $all ) ? $all : array();
+}
+
+/**
+ * @param array $all Pending map.
+ * @return void
+ */
+function vufb_hub_pending_save( array $all ) {
+	if ( $all ) {
+		update_option( 'vufeedback_hub_pending', $all, false );
+	} else {
+		delete_option( 'vufeedback_hub_pending' );
+	}
+}
+
+/**
+ * Hold amend.created until the files chosen with the comment are stored.
+ *
+ * @param string      $uuid       Pin id.
+ * @param string      $event_id   Create event id.
+ * @param string|null $email      Reviewer email, or null.
+ * @param string      $screenshot Screenshot data URL, or ''.
+ * @return void
+ */
+function vufb_hub_hold_created( $uuid, $event_id, $email, $screenshot ) {
+	$all                    = vufb_hub_pending_all();
+	$item                   = isset( $all[ $uuid ] ) && is_array( $all[ $uuid ] ) ? $all[ $uuid ] : array();
+	$item['at']             = time();
+	$item['create']         = array(
+		'event_id'   => $event_id,
+		'email'      => $email,
+		'screenshot' => $screenshot,
+	);
+	$all[ $uuid ]           = $item;
+	vufb_hub_pending_save( $all );
+}
+
+/**
+ * Hold amend.replied until the files chosen with that reply are stored.
+ *
+ * @param string      $uuid       Pin id.
+ * @param string      $event_id   Reply event id.
+ * @param string      $body       Reply text.
+ * @param string      $author     Author.
+ * @param bool        $confirming Confirming flag.
+ * @param string|null $email      Reviewer email, or null.
+ * @return void
+ */
+function vufb_hub_hold_replied( $uuid, $event_id, $body, $author, $confirming, $email ) {
+	$all          = vufb_hub_pending_all();
+	$item         = isset( $all[ $uuid ] ) && is_array( $all[ $uuid ] ) ? $all[ $uuid ] : array();
+	$item['at']   = time();
+	$replies      = isset( $item['replies'] ) && is_array( $item['replies'] ) ? $item['replies'] : array();
+	$replies[]    = array(
+		'event_id'   => $event_id,
+		'body'       => $body,
+		'author'     => $author,
+		'confirming' => (bool) $confirming,
+		'email'      => $email,
+	);
+	$item['replies'] = $replies;
+	$all[ $uuid ]    = $item;
+	vufb_hub_pending_save( $all );
+}
+
+/**
+ * Drop held events for a pin (delete, or nothing left to send).
+ *
+ * @param string $uuid Pin id.
+ * @return void
+ */
+function vufb_hub_pending_clear( $uuid ) {
+	$all = vufb_hub_pending_all();
+	if ( isset( $all[ $uuid ] ) ) {
+		unset( $all[ $uuid ] );
+		vufb_hub_pending_save( $all );
+	}
+}
+
+/**
+ * Send a held create or reply, with files when they are ready.
+ *
+ * @param array $row   Comment row.
+ * @param array $files CRM-safe files from this upload, or empty.
+ * @return bool True when a held message was released.
+ */
+function vufb_hub_release_pending( array $row, array $files = array() ) {
+	$uuid = $row['pin_uuid'];
+	$all  = vufb_hub_pending_all();
+	if ( empty( $all[ $uuid ] ) || ! is_array( $all[ $uuid ] ) ) {
+		return false;
+	}
+	$item = $all[ $uuid ];
+	$sent = false;
+
+	if ( ! empty( $item['create'] ) && is_array( $item['create'] ) ) {
+		$hold = $item['create'];
+		vufb_hub_enqueue_created( $row, $hold['email'] ?? null, $hold['event_id'], $hold['screenshot'] ?? '', $files );
+		unset( $item['create'] );
+		$files = array();
+		$sent  = true;
+	} elseif ( ! empty( $item['replies'][0] ) && is_array( $item['replies'][0] ) ) {
+		$hold = array_shift( $item['replies'] );
+		vufb_hub_enqueue_replied( $row, $hold['body'], $hold['author'], ! empty( $hold['confirming'] ), $hold['email'] ?? null, $hold['event_id'], $files );
+		$files = array();
+		$sent  = true;
+	}
+
+	if ( empty( $item['create'] ) && empty( $item['replies'] ) ) {
+		unset( $all[ $uuid ] );
+	} else {
+		$all[ $uuid ] = $item;
+	}
+	vufb_hub_pending_save( $all );
+	return $sent;
+}
+
+/**
+ * After a site upload: put the new files on the waiting message, or send
+ * amend.attached when that message was already delivered.
+ *
+ * @param array       $row         Comment row.
+ * @param array       $attachments Newly stored attachments.
+ * @param string|null $email       Reviewer email, or null.
+ * @return void
+ */
+function vufb_hub_after_upload( array $row, array $attachments, $email ) {
+	if ( empty( $row['hub_eligible'] ) ) {
+		return;
+	}
+	$files = vufb_hub_files_from_attachments( $attachments );
+	if ( vufb_hub_release_pending( $row, $files ) ) {
+		return;
+	}
+	if ( $files ) {
+		vufb_hub_enqueue_attached( $row, $email, $files, '' );
+	}
+}
+
+/**
+ * If an upload never arrives, still send the comment or reply without files.
+ *
+ * @return void
+ */
+function vufb_hub_flush_stale_pending() {
+	$all = vufb_hub_pending_all();
+	if ( ! $all ) {
+		return;
+	}
+	foreach ( $all as $uuid => $item ) {
+		if ( ! is_array( $item ) || ( time() - (int) ( $item['at'] ?? 0 ) ) < 45 ) {
+			continue;
+		}
+		$row = function_exists( 'vufb_table_get_pin' ) ? vufb_table_get_pin( $uuid ) : null;
+		if ( ! $row ) {
+			vufb_hub_pending_clear( $uuid );
+			continue;
+		}
+		while ( vufb_hub_release_pending( $row, array() ) ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedWhile
+		}
+	}
 }
 
 /**
@@ -642,6 +1140,8 @@ function vufb_hub_drain() {
 	if ( ! vufb_hub_lock() ) {
 		return;
 	}
+
+	vufb_hub_flush_stale_pending();
 
 	global $wpdb;
 	$outbox = vufb_table_name( 'outbox' );

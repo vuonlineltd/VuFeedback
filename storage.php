@@ -627,6 +627,24 @@ function vufb_table_create_delivered( array $row ) {
 }
 
 /**
+ * Attachments as the pin list returns them: id, name, size. Never a data URL.
+ *
+ * @param string|null $json Stored JSON.
+ * @return array
+ */
+function vufb_table_public_attachments( $json ) {
+	$out = array();
+	foreach ( json_decode( $json ?: '[]', true ) ?: array() as $a ) {
+		if ( ! is_array( $a ) ) {
+			continue;
+		}
+		unset( $a['data'] );
+		$out[] = $a;
+	}
+	return $out;
+}
+
+/**
  * A comment row as the JS-facing shape the widget and review page expect.
  *
  * @param array      $row     Comment row.
@@ -670,7 +688,7 @@ function vufb_table_shape( array $row, $replies = null ) {
 		'viewport'        => (string) $row['viewport'],
 		'ua'              => (string) $row['ua'],
 		'replies'         => $out_replies,
-		'attachments'     => json_decode( $row['attachments'] ?: '[]', true ) ?: array(),
+		'attachments'     => vufb_table_public_attachments( $row['attachments'] ),
 		'public_id'       => $row['public_id'],
 		'hub_eligible'    => (int) $row['hub_eligible'],
 		'create_event_id' => $row['create_event_id'],

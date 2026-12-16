@@ -319,10 +319,14 @@
       var files = att.input.files, text = ta.value.trim();
       if (!text && !files.length) return;
       rep.disabled = true;
-      var chain = text ? api('reply', { id: p.id, author: name, text: text, confirming: false }) : Promise.resolve(null);
+      var hubFiles = IS_HUB && files.length;
+      var chain = (text || hubFiles) ? api('reply', { id: p.id, author: name, text: text, confirming: false, files_pending: hubFiles }) : Promise.resolve(null);
       chain.then(function () { return upload(p.id, name, files); })
         .then(function (j) { return j ? j : api('list').then(function (l) { return { pin: l.pins.find(function (q) { return q.id === p.id; }) }; }); })
-        .then(function (j) { merge(j.pin); }).catch(function (e) { rep.disabled = false; say('Failed: ' + e.message); });
+        .then(function (j) { merge(j.pin); }).catch(function (e) {
+          var release = IS_HUB ? api('hub_release', { id: p.id }).catch(function () {}) : Promise.resolve();
+          release.then(function () { rep.disabled = false; say('Failed: ' + e.message); });
+        });
     }; act.appendChild(rep);
     pop.appendChild(act);
     return pop;
@@ -523,9 +527,16 @@
         viewport: window.innerWidth + 'x' + window.innerHeight, ua: navigator.userAgent
       } };
       if (shot) payload.pin.screenshot = shot;
+      if (IS_HUB && att.input.files.length) payload.files_pending = true;
       api('add', payload).then(function (j) {
         var files = att.input.files;
-        if (files.length) { save.textContent = 'Uploading…'; return upload(j.pin.id, j.pin.author, files).catch(function (e) { say('Comment saved but files failed: ' + e.message); return j; }); }
+        if (files.length) {
+          save.textContent = 'Uploading…';
+          return upload(j.pin.id, j.pin.author, files).catch(function (e) {
+            say('Comment saved but files failed: ' + e.message);
+            return IS_HUB ? api('hub_release', { id: j.pin.id }).catch(function () { return j; }).then(function () { return j; }) : j;
+          });
+        }
         return j;
       }).then(function (j) { pop.remove(); marker.remove(); pins.push(j.pin); openId = j.pin.id; render(); say('Saved. Thanks!'); })
         .catch(function (e) { save.disabled = false; save.textContent = 'Save comment'; say('Failed: ' + e.message); });

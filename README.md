@@ -32,7 +32,9 @@ cannot write files and plugin responses get cached.
 
 **Vu CRM hub (optional):** define `VUFEEDBACK_HUB_URL`, `VUFEEDBACK_HUB_KEY` and
 `VUFEEDBACK_HUB_SECRET` in `wp-config.php` to send new amends to the CRM. Status then comes
-from the CRM; Slack is off while connected.
+from the CRM; Slack is off while connected. JPEG, PNG, WebP, GIF and PDF files that fit the
+CRM limits are sent with the comment or reply they belong to; every other upload stays on
+the site.
 
 **Plain HTML:** settings and comments are JSON stored in `data/config.php` and
 `data/pins.php`. Each file starts with `<?php exit; ?>`, so requesting it from a browser

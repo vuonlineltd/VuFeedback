@@ -19,6 +19,7 @@ delete_option( 'vufeedback_pins_migrate_at' );
 delete_option( 'vufeedback_autoload_fixed' );
 wp_clear_scheduled_hook( 'vufb_hub_migrate_batch' );
 delete_option( 'vufeedback_hub_lock' );
+delete_option( 'vufeedback_hub_pending' );
 delete_option( 'vufeedback_applied_events' );
 wp_clear_scheduled_hook( 'vufb_slack_flush' );
 wp_clear_scheduled_hook( 'vufb_hub_drain' );
