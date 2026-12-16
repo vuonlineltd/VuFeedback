@@ -475,8 +475,54 @@
     var n = Math.min(sc.length, dc.length);
     for (var j = 0; j < n; j++) inlineClone(sc[j], dc[j]);
   }
-  function jpegUnderCap(canvas) {
+  function colourAlpha(c) {
+    if (!c || c === 'transparent') return 0;
+    var m = String(c).match(/rgba?\(([^)]+)\)/i);
+    if (!m) return 1;
+    var p = m[1].split(/[,\s/]+/).filter(Boolean);
+    return p.length > 3 ? parseFloat(p[3]) : 1;
+  }
+  function backdropColour(node) {
+    var n = node;
+    while (n && n.nodeType === 1) {
+      try {
+        var c = window.getComputedStyle(n).backgroundColor;
+        if (colourAlpha(c) > 0) return c;
+      } catch (e) {}
+      n = n.parentElement;
+    }
+    return '#ffffff';
+  }
+  function paintAncestors(wrap, target, x1, y1) {
+    var nodes = [], n = target.parentElement;
+    while (n && n.nodeType === 1) { nodes.push(n); n = n.parentElement; }
+    nodes.reverse();
+    nodes.forEach(function (node) {
+      var cs;
+      try { cs = window.getComputedStyle(node); } catch (e) { return; }
+      var hasImg = cs.backgroundImage && cs.backgroundImage !== 'none';
+      if (!hasImg && colourAlpha(cs.backgroundColor) === 0) return;
+      var r = node.getBoundingClientRect();
+      var layer = document.createElement('div');
+      layer.setAttribute('style',
+        'position:absolute;margin:0;padding:0;pointer-events:none;' +
+        'left:' + (r.left - x1) + 'px;top:' + (r.top - y1) + 'px;' +
+        'width:' + Math.max(0, r.width) + 'px;height:' + Math.max(0, r.height) + 'px;' +
+        'opacity:' + cs.opacity + ';' +
+        'background-color:' + cs.backgroundColor + ';' +
+        'background-image:' + cs.backgroundImage + ';' +
+        'background-size:' + cs.backgroundSize + ';' +
+        'background-position:' + cs.backgroundPosition + ';' +
+        'background-repeat:' + cs.backgroundRepeat + ';' +
+        'background-origin:' + cs.backgroundOrigin + ';' +
+        'background-clip:' + cs.backgroundClip + ';'
+      );
+      wrap.appendChild(layer);
+    });
+  }
+  function jpegUnderCap(canvas, fill) {
     var quality = 0.82, scale = 1, cur = canvas;
+    var ground = fill || '#ffffff';
     function bytesOf(url) {
       var b64 = (url.split(',')[1] || '').replace(/\s+/g, '');
       return Math.floor(b64.length * 3 / 4);
@@ -496,7 +542,7 @@
         next.width = Math.max(1, Math.round(canvas.width * scale));
         next.height = Math.max(1, Math.round(canvas.height * scale));
         var ctx = next.getContext('2d');
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = ground;
         ctx.fillRect(0, 0, next.width, next.height);
         ctx.drawImage(canvas, 0, 0, next.width, next.height);
         cur = next;
@@ -525,9 +571,11 @@
     clone.style.top = (-oy) + 'px';
     clone.style.width = elW + 'px';
     clone.style.height = elH + 'px';
+    var ground = backdropColour(el);
     var wrap = document.createElement('div');
     wrap.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
-    wrap.setAttribute('style', 'width:' + visW + 'px;height:' + visH + 'px;overflow:hidden;position:relative;background:#ffffff;margin:0;padding:0;');
+    wrap.setAttribute('style', 'width:' + visW + 'px;height:' + visH + 'px;overflow:hidden;position:relative;background:' + ground + ';margin:0;padding:0;');
+    paintAncestors(wrap, el, x1, y1);
     wrap.appendChild(clone);
     var xhtml;
     try { xhtml = new XMLSerializer().serializeToString(wrap); } catch (e4) { return Promise.resolve(''); }
@@ -545,10 +593,10 @@
           canvas.width = visW;
           canvas.height = visH;
           var ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = ground;
           ctx.fillRect(0, 0, visW, visH);
           ctx.drawImage(img, 0, 0);
-          resolve(jpegUnderCap(canvas));
+          resolve(jpegUnderCap(canvas, ground));
         } catch (e5) {
           resolve('');
         }

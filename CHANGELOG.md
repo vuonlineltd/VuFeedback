@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.8 — 2026-12-16
+
+- **Fix:** element grabs painted a white backdrop behind a transparent
+  section, so dark-mode white text and light-mode page colours lost contrast.
+  The grab now paints the backgrounds that sit behind the clicked element.
+
 ## 2.0.7 — 2026-12-16
 
 - **Clickable reply links and Loom previews.** URLs in a reply are links.
