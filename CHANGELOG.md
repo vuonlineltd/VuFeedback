@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.5 — 2026-12-16
+
+- **Fix:** pins stayed in document coordinates on a host that did not scroll with
+  the page, so they drifted as you scrolled. They now sit on the clicked spot in
+  the viewport and follow the element on scroll.
+
 ## 2.0.4 — 2026-12-16
 
 - **Element grab on new pins.** When a reviewer clicks an element, VuFeedback hides

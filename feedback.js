@@ -53,7 +53,7 @@
   /* ---- shadow host ------------------------------------------------------ */
   var host = document.createElement('div');
   host.id = 'fb-host';
-  host.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;overflow:visible;z-index:2147483000';
+  host.style.cssText = 'position:fixed;inset:0;width:auto;height:auto;overflow:visible;z-index:2147483000;pointer-events:none';
   var root = host.attachShadow({ mode: 'open' });
   root.innerHTML =
     '<style>' +
@@ -61,9 +61,9 @@
     '*{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;font-size:13px;line-height:1.4;color:#1b263c}' +
     '.fixed{position:fixed;inset:0;pointer-events:none;z-index:5}' +
     '.fixed>*{pointer-events:auto}' +
-    '.layer{position:absolute;top:0;left:0;width:0;height:0;overflow:visible;z-index:2}' +
+    '.layer{position:absolute;inset:0;overflow:visible;z-index:2;pointer-events:none}' +
     '.hl{position:absolute;pointer-events:none;border:2px solid #19c6a8;background:rgba(25,198,168,.08);border-radius:3px;display:none;z-index:1}' +
-    '.mask{position:fixed;inset:0;cursor:crosshair;z-index:4;display:none}' +
+    '.mask{position:fixed;inset:0;cursor:crosshair;z-index:4;display:none;pointer-events:auto}' +
     '.mask.on{display:block}' +
     '.fab{position:absolute;right:20px;bottom:20px;display:flex;gap:6px;align-items:center}' +
     '.btn{border:0;cursor:pointer;border-radius:999px;padding:10px 16px;font-weight:600;background:#1b263c;color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.2);display:inline-flex;align-items:center;gap:8px;font-size:13px}' +
@@ -217,16 +217,39 @@
     try { target = pin.selector ? document.querySelector(pin.selector) : null; } catch (e) {}
     if (target && target.getClientRects().length) {
       var r = target.getBoundingClientRect();
-      return { x: r.left + window.scrollX + r.width * pin.rx, y: r.top + window.scrollY + r.height * pin.ry, approx: false };
+      return { x: r.left + r.width * pin.rx, y: r.top + r.height * pin.ry, approx: false };
     }
-    return { x: pin.docX, y: pin.docY, approx: true };
+    return { x: pin.docX - window.scrollX, y: pin.docY - window.scrollY, approx: true };
+  }
+  function scrollPinIntoView(pin) {
+    var pos = resolve(pin);
+    window.scrollTo({ top: Math.max(0, window.scrollY + pos.y - window.innerHeight / 3), behavior: 'smooth' });
   }
 
   /* ---- render ----------------------------------------------------------- */
   function visible() { return pins.filter(function (p) { return samePage(p) && !(hideResolved && isResolved(p.status)); }); }
   function render() {
-    layer.innerHTML = '';
     var vis = visible();
+    var draft = layer.querySelector('.pop.draft');
+    if (draft) {
+      vis.forEach(function (p) {
+        var m = layer.querySelector('.pin[data-id="' + p.id + '"]');
+        if (!m) return;
+        var pos = resolve(p);
+        m.style.left = pos.x + 'px'; m.style.top = pos.y + 'px';
+      });
+      var marker = layer.querySelector('.pin.draft');
+      if (marker && marker._fbPos) {
+        marker.style.left = (marker._fbPos.x - window.scrollX) + 'px';
+        marker.style.top = (marker._fbPos.y - window.scrollY) + 'px';
+        draft.style.left = marker.style.left;
+        draft.style.top = marker.style.top;
+      }
+      countEl.textContent = pins.filter(function (p) { return samePage(p) && !isResolved(p.status); }).length;
+      renderList(vis);
+      return;
+    }
+    layer.innerHTML = '';
     vis.forEach(function (p, i) {
       var pos = resolve(p);
       var m = el('div', 'pin ' + statusClass(p.status) + (pos.approx ? ' approx' : '') + (openId === p.id ? ' active' : ''));
@@ -313,7 +336,7 @@
       var it = el('div', 'item');
       it.appendChild(el('div', 'num ' + statusClass(p.status), i + 1));
       var t = el('div'); t.appendChild(el('div', 't', p.text)); t.appendChild(el('div', 'meta', p.author + ' · ' + fmt(p.created))); it.appendChild(t);
-      it.onclick = function () { openId = p.id; render(); var pos = resolve(p); window.scrollTo({ top: Math.max(0, pos.y - window.innerHeight / 3), behavior: 'smooth' }); };
+      it.onclick = function () { openId = p.id; render(); scrollPinIntoView(p); };
       list.appendChild(it);
     });
   }
@@ -469,10 +492,11 @@
   /* ---- new pin form ----------------------------------------------------- */
   function newPinForm(target, pos, rx, ry, shot) {
     openId = null; render();
-    var pop = el('div', 'pop'); placePop(pop, pos);
+    var view = { x: pos.x - window.scrollX, y: pos.y - window.scrollY };
+    var pop = el('div', 'pop draft'); placePop(pop, view);
     var h = el('h4'); h.appendChild(el('span', '', 'New comment'));
     var x = el('span', 'x', '×'); x.onclick = function () { pop.remove(); marker.remove(); }; h.appendChild(x); pop.appendChild(h);
-    var marker = el('div', 'pin active'); marker.style.left = pos.x + 'px'; marker.style.top = pos.y + 'px'; marker.appendChild(el('span', '', '+')); layer.appendChild(marker);
+    var marker = el('div', 'pin active draft'); marker._fbPos = pos; marker.style.left = view.x + 'px'; marker.style.top = view.y + 'px'; marker.appendChild(el('span', '', '+')); layer.appendChild(marker);
 
     pop.appendChild(el('label', '', 'Your name'));
     var name = el('input'); name.value = getName(); name.placeholder = 'Name'; pop.appendChild(name);
@@ -527,7 +551,7 @@
   mask.addEventListener('mousemove', function (e) {
     var t = under(e); if (!t) { hl.style.display = 'none'; return; }
     var r = t.getBoundingClientRect();
-    hl.style.display = 'block'; hl.style.left = (r.left + window.scrollX) + 'px'; hl.style.top = (r.top + window.scrollY) + 'px'; hl.style.width = r.width + 'px'; hl.style.height = r.height + 'px';
+    hl.style.display = 'block'; hl.style.left = r.left + 'px'; hl.style.top = r.top + 'px'; hl.style.width = r.width + 'px'; hl.style.height = r.height + 'px';
   });
   mask.addEventListener('click', function (e) {
     var t = under(e); if (!t) return;
@@ -547,15 +571,20 @@
   var raf; function schedule() { cancelAnimationFrame(raf); raf = requestAnimationFrame(render); }
   window.addEventListener('resize', schedule);
   window.addEventListener('load', schedule);
+  window.addEventListener('scroll', schedule, true);
+  if (window.visualViewport) {
+    visualViewport.addEventListener('scroll', schedule);
+    visualViewport.addEventListener('resize', schedule);
+  }
   if (window.ResizeObserver) new ResizeObserver(schedule).observe(document.documentElement);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(schedule);
 
   /* ---- boot --------------------------------------------------------------- */
   function boot() {
-    document.body.appendChild(host);
+    document.documentElement.appendChild(host);
     api('list').then(function (j) {
       pins = j.pins || []; isAdmin = !!j.admin;
-      if (hash) { openId = hash[1]; var p = pins.find(function (q) { return q.id === openId; }); if (p) setTimeout(function () { var pos = resolve(p); window.scrollTo({ top: Math.max(0, pos.y - window.innerHeight / 3) }); render(); }, 300); }
+      if (hash) { openId = hash[1]; var p = pins.find(function (q) { return q.id === openId; }); if (p) setTimeout(function () { scrollPinIntoView(p); render(); }, 300); }
       render();
       setTimeout(schedule, 800);
     }).catch(function (e) {
