@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.7 — 2026-12-16
+
+- **Clickable reply links and Loom previews.** URLs in a reply are links.
+  A Loom share, embed or `/i/` link also shows the video title and thumbnail
+  from Loom. The review page does the same.
+
 ## 2.0.6 — 2026-12-16
 
 - **Pin files to the Vu CRM.** Files chosen with a new comment go on

@@ -90,11 +90,15 @@
     '.sm.ghost{background:#eef1f5;color:#1b263c}.sm.danger{background:#fbe4e0;color:#a3321f}' +
     '.meta{font-size:11px;color:#7a8aa3;margin-top:4px}' +
     '.txt{white-space:pre-wrap;margin:6px 0;font-size:13px}' +
+    '.txt a{color:#0d6b58;word-break:break-all}' +
+    '.loom{display:block;margin-top:6px;border:1px solid #eef1f5;border-radius:8px;overflow:hidden;text-decoration:none;color:inherit;background:#f7f9fb}' +
+    '.loom img{display:block;width:100%;height:auto;background:#eef1f5}' +
+    '.loom .lt{display:block;padding:6px 8px;font-size:12px;font-weight:600}' +
     '.tag{display:inline-block;font-size:10px;padding:2px 7px;border-radius:999px;background:#eef1f5;margin-right:4px;text-transform:uppercase;letter-spacing:.04em;font-weight:600}' +
     '.tag.bug{background:#fbe4e0;color:#a3321f}.tag.question{background:#e3f1ff;color:#1f5aa3}.tag.high{background:#fff0d6;color:#8a5a00}' +
     '.tag.open{background:#fbe4e0;color:#a3321f}.tag.progress{background:#fff0d6;color:#8a5a00}.tag.resolved{background:#e6f7f2;color:#0d6b58}' +
     '.tag.with_the_team{background:#fbe4e0;color:#a3321f}.tag.needs_your_answer{background:#fff0d6;color:#8a5a00}.tag.done_please_check{background:#e6f7f2;color:#0d6b58}.tag.wont_do{background:#eef1f5;color:#5b6b85}' +
-    '.replies{border-top:1px solid #eef1f5;margin-top:10px;padding-top:8px;max-height:180px;overflow:auto}' +
+    '.replies{border-top:1px solid #eef1f5;margin-top:10px;padding-top:8px;max-height:280px;overflow:auto}' +
     '.reply{margin-bottom:8px}.reply b{font-size:12px}' +
     '.panel{position:absolute;right:20px;bottom:70px;width:320px;max-height:70vh;overflow:auto;background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.28);display:none}' +
     '.panel.on{display:block}' +
@@ -184,6 +188,82 @@
     var box = el('div'); box.appendChild(wrap); box.appendChild(chips); box.input = input;
     return box;
   }
+  var loomCache = {};
+  function safeHttpUrl(raw) {
+    try {
+      var u = new URL(raw);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      if (u.username || u.password) return '';
+      return u.href;
+    } catch (e) { return ''; }
+  }
+  function loomShareUrl(raw) {
+    var href = safeHttpUrl(raw);
+    if (!href) return '';
+    var u = new URL(href);
+    if (!/(^|\.)loom\.com$/i.test(u.hostname)) return '';
+    var m = u.pathname.match(/^\/(share|embed|i)\/([A-Za-z0-9]+)/);
+    return m ? 'https://www.loom.com/share/' + m[2] : '';
+  }
+  function fillReply(box, text) {
+    var src = String(text == null ? '' : text);
+    var re = /https?:\/\/[^\s<>"']+/gi;
+    var last = 0, m, looms = [];
+    while ((m = re.exec(src))) {
+      if (m.index > last) box.appendChild(document.createTextNode(src.slice(last, m.index)));
+      var raw = m[0].replace(/[),.;:!?]+$/, '');
+      var trail = m[0].slice(raw.length);
+      var href = safeHttpUrl(raw);
+      if (href) {
+        var a = el('a', '', raw);
+        a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        box.appendChild(a);
+        var loom = loomShareUrl(href);
+        if (loom && looms.indexOf(loom) < 0) looms.push(loom);
+      } else {
+        box.appendChild(document.createTextNode(m[0]));
+        trail = '';
+      }
+      if (trail) box.appendChild(document.createTextNode(trail));
+      last = m.index + m[0].length;
+    }
+    if (last < src.length) box.appendChild(document.createTextNode(src.slice(last)));
+    looms.forEach(function (share) { box.appendChild(loomCard(share)); });
+  }
+  function loomCard(share) {
+    var card = el('a', 'loom');
+    card.href = share; card.target = '_blank'; card.rel = 'noopener noreferrer';
+    var title = el('span', 'lt', 'Loom video');
+    card.appendChild(title);
+    function paint(meta) {
+      if (!meta) return;
+      if (meta.title) title.textContent = meta.title;
+      if (meta.thumbnail && !card.querySelector('img')) {
+        var im = el('img');
+        im.alt = meta.title || 'Loom video';
+        im.referrerPolicy = 'no-referrer';
+        im.src = meta.thumbnail;
+        card.insertBefore(im, title);
+      }
+    }
+    if (loomCache[share]) { paint(loomCache[share]); return card; }
+    fetch('https://www.loom.com/v1/oembed?url=' + encodeURIComponent(share), { credentials: 'omit' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j) return;
+        var thumb = typeof j.thumbnail_url === 'string' ? safeHttpUrl(j.thumbnail_url) : '';
+        if (thumb) {
+          var host = '';
+          try { host = new URL(thumb).hostname; } catch (e) { host = ''; }
+          if (!/(^|\.)loom\.com$/i.test(host)) thumb = '';
+        }
+        loomCache[share] = { title: typeof j.title === 'string' ? j.title : '', thumbnail: thumb };
+        paint(loomCache[share]);
+      })
+      .catch(function () {});
+    return card;
+  }
+
   function fileList(p) {
     var box = el('div', 'files');
     (p.attachments || []).forEach(function (a) {
@@ -282,7 +362,7 @@
     if (pos.approx) pop.appendChild(el('div', 'meta', 'Element moved since this was pinned; position is approximate.'));
     if (p.replies && p.replies.length) {
       var rs = el('div', 'replies');
-      p.replies.forEach(function (r) { var d = el('div', 'reply'); d.appendChild(el('b', '', r.author + ' · ' + fmt(r.created))); d.appendChild(el('div', 'txt', r.text)); rs.appendChild(d); });
+      p.replies.forEach(function (r) { var d = el('div', 'reply'); d.appendChild(el('b', '', r.author + ' · ' + fmt(r.created))); var t = el('div', 'txt'); fillReply(t, r.text); d.appendChild(t); rs.appendChild(d); });
       pop.appendChild(rs);
     }
     if (p.attachments && p.attachments.length) pop.appendChild(fileList(p));

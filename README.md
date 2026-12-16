@@ -3,7 +3,8 @@
 On-page feedback for client review, by Vu Digital. Reviewers click anywhere on a page,
 leave a comment, and a numbered pin stays attached to that spot. You work through the
 comments on a review page. It works on WordPress and on plain HTML sites, with no
-external services, no accounts and no database.
+accounts and no database. Reply links are clickable; a Loom link also loads that
+video's title and thumbnail from Loom.
 
 ## What's in the folder
 
