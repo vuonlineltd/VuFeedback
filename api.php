@@ -171,7 +171,8 @@ function vufb_run_api( $action, $html_review = '', $html_admin = '' ) {
 	        // Queue the CRM event only after the comment is safely saved.
 	        if ($hub) {
 	            $email = (function_exists('is_user_logged_in') && is_user_logged_in()) ? wp_get_current_user()->user_email : null;
-	            vufb_outbox_enqueue('amend.created', $uuid, vufb_hub_envelope_created($row, $email, $create_event), $create_event);
+	            $shot  = is_string($p['screenshot'] ?? null) ? $p['screenshot'] : '';
+	            vufb_outbox_enqueue('amend.created', $uuid, vufb_hub_envelope_created($row, $email, $create_event, $shot), $create_event);
 	            vufb_hub_schedule_drain();
 	        }
 	        if (!$hub && function_exists('vufb_slack_notify')) vufb_slack_notify('comment', $pin['author'], $pin['page'], $pin['text'], $isAdmin);

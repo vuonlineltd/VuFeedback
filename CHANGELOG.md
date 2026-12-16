@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.4 — 2026-12-16
+
+- **Element grab on new pins.** When a reviewer clicks an element, VuFeedback hides
+  its chrome, captures the visible part of that element, and (when the hub is on)
+  sends it as `data.screenshot` on `amend.created`. JPEG is preferred and compressed
+  under the CRM's 400000-byte image limit. If the grab fails or will not fit, the
+  pin is still saved and sent with no screenshot. Replies, round-finished events
+  and statuses are unchanged. The grab is not stored on the pin list.
+
 ## 2.0.3 — 2026-12-14
 
 - **Fix:** activation called `vufb_db_get( 'vufeedback_pins' )` (via file import) which

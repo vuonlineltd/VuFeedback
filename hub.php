@@ -410,14 +410,72 @@ function vufb_hub_wrap( $event, $event_id, array $data, $pin_uuid = null ) {
 }
 
 /**
- * The amend.created envelope for a comment row.
+ * Keep a screenshot only when the CRM would accept it. Invalid values become
+ * empty so the pin is still stored.
  *
- * @param array       $row      Comment row.
- * @param string|null $email    Reviewer email, or null.
- * @param string      $event_id Event id.
+ * @param mixed $raw Client data URL, or anything else.
+ * @return string Valid data URL, or ''.
+ */
+function vufb_hub_screenshot( $raw ) {
+	if ( ! is_string( $raw ) ) {
+		return '';
+	}
+	$raw = trim( $raw );
+	if ( '' === $raw ) {
+		return '';
+	}
+	if ( ! preg_match( '#^data:image/(jpeg|jpg|png|webp);base64,([a-z0-9+/=\r\n]+)$#i', $raw, $m ) ) {
+		return '';
+	}
+	$b64   = preg_replace( '/\s+/', '', $m[2] );
+	$bytes = base64_decode( $b64, true );
+	if ( ! is_string( $bytes ) || '' === $bytes || strlen( $bytes ) > 400000 ) {
+		return '';
+	}
+	if ( ! function_exists( 'getimagesizefromstring' ) ) {
+		return '';
+	}
+	$info = @getimagesizefromstring( $bytes );
+	if ( ! is_array( $info ) || empty( $info['mime'] ) ) {
+		return '';
+	}
+	$mime = (string) $info['mime'];
+	$kind = strtolower( $m[1] );
+	$ok   = ( 'image/jpeg' === $mime && in_array( $kind, array( 'jpeg', 'jpg' ), true ) )
+		|| ( 'image/png' === $mime && 'png' === $kind )
+		|| ( 'image/webp' === $mime && 'webp' === $kind );
+	if ( ! $ok ) {
+		return '';
+	}
+	$prefix = 'image/jpeg' === $mime ? 'data:image/jpeg;base64,' : 'data:' . $mime . ';base64,';
+	return $prefix . $b64;
+}
+
+/**
+ * Drop screenshot from a created envelope when the signed JSON would exceed
+ * the CRM's 786432-byte body limit.
+ *
+ * @param array $envelope Envelope.
  * @return array
  */
-function vufb_hub_envelope_created( array $row, $email, $event_id ) {
+function vufb_hub_fit_created( array $envelope ) {
+	$json = wp_json_encode( $envelope );
+	if ( is_string( $json ) && strlen( $json ) > 786432 && isset( $envelope['data']['screenshot'] ) ) {
+		unset( $envelope['data']['screenshot'] );
+	}
+	return $envelope;
+}
+
+/**
+ * The amend.created envelope for a comment row.
+ *
+ * @param array       $row        Comment row.
+ * @param string|null $email      Reviewer email, or null.
+ * @param string      $event_id   Event id.
+ * @param string      $screenshot Optional JPEG/PNG/WebP data URL.
+ * @return array
+ */
+function vufb_hub_envelope_created( array $row, $email, $event_id, $screenshot = '' ) {
 	// The CRM wants the viewport width only; the full "1440x900" stays in the DB.
 	$width = $row['viewport'] ? (string) (int) explode( 'x', (string) $row['viewport'] )[0] : '';
 	$data  = array(
@@ -433,7 +491,11 @@ function vufb_hub_envelope_created( array $row, $email, $event_id ) {
 		'reviewer_email'    => $email,
 		'files'             => array(),
 	);
-	return vufb_hub_wrap( 'amend.created', $event_id, $data, $row['pin_uuid'] );
+	$shot = vufb_hub_screenshot( $screenshot );
+	if ( '' !== $shot ) {
+		$data['screenshot'] = $shot;
+	}
+	return vufb_hub_fit_created( vufb_hub_wrap( 'amend.created', $event_id, $data, $row['pin_uuid'] ) );
 }
 
 /**
